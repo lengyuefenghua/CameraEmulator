@@ -1,38 +1,14 @@
 #include "infra/win32/wintun_peer.hpp"
+#include "wintun_test_support.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
-#include <filesystem>
 #include <string>
-
-#ifdef _WIN32
-#include <windows.h>
-#endif
-
-namespace {
-#ifdef _WIN32
-bool is_elevated() {
-    HANDLE token{};
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
-    TOKEN_ELEVATION elevation{};
-    DWORD size{};
-    const auto result = GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation), &size) != FALSE;
-    CloseHandle(token);
-    return result && elevation.TokenIsElevated != 0;
-}
-
-std::filesystem::path executable_directory() {
-    std::wstring path(MAX_PATH, L'\0');
-    const auto length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
-    path.resize(length);
-    return std::filesystem::path(path).parent_path();
-}
-#endif
-}
 
 TEST_CASE("Wintun peer creates distinct host and camera endpoints then cleans up", "[WintunPeer]") {
 #ifdef _WIN32
-    if (!is_elevated()) SKIP("Wintun adapter lifecycle requires an elevated Windows test process");
+    if (!camera::test::is_elevated()) SKIP("Wintun adapter lifecycle requires an elevated Windows test process");
+    if (!camera::test::wintun_is_loadable()) SKIP("Wintun integration test requires a loadable wintun.dll beside the test executable");
 
     camera::core::CameraConfig config;
     config.id = "peer-test";
@@ -41,7 +17,7 @@ TEST_CASE("Wintun peer creates distinct host and camera endpoints then cleans up
     camera::infra::win32::WintunPeer peer;
     std::string error;
 
-    REQUIRE(peer.start(config, executable_directory(), error));
+    REQUIRE(peer.start(config, camera::test::executable_directory(), error));
     REQUIRE(peer.is_running());
     REQUIRE(peer.info().hostAddress.host_value() != peer.info().cameraAddress.host_value());
     REQUIRE(peer.info().cameraAddress.host_value() == config.ip.host_value());

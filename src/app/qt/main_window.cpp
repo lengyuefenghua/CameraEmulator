@@ -4,6 +4,7 @@
 #include "infra/logging.hpp"
 
 #include <QAction>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QHBoxLayout>
 #include <QDialog>
@@ -48,6 +49,11 @@ void log_ui_warning(const std::string& source, const QString& message) {
     camera::infra::Logging::write(spdlog::level::warn, "MainWindow", source, message.toStdString());
 }
 
+QString log_level_name(spdlog::level::level_enum level) {
+    const auto name = spdlog::level::to_string_view(level);
+    return QString::fromLatin1(name.data(), static_cast<int>(name.size()));
+}
+
 QJsonObject config_to_json(const camera::core::CameraConfig& config) {
     QJsonObject object;
     object.insert("schemaVersion", 1);
@@ -69,6 +75,12 @@ QJsonObject config_to_json(const camera::core::CameraConfig& config) {
     object.insert("packetDelay", static_cast<qint64>(config.packetDelay));
     object.insert("heartbeatTimeoutMs", static_cast<qint64>(config.heartbeatTimeoutMs));
     object.insert("frameRate", static_cast<qint64>(config.frameRate));
+    if (!config.imageSource.empty()) object.insert("imageSource", QString::fromStdString(config.imageSource));
+    if (!config.imageSource.empty()) {
+        object.insert("builtinPattern", QString::fromStdString(config.builtinPattern));
+        object.insert("builtinColor", config.builtinColor);
+        object.insert("imageCache", config.imageCache);
+    }
     object.insert("imagePath", QString::fromStdString(config.imagePath));
     return object;
 }
@@ -94,6 +106,10 @@ camera::core::CameraConfig config_from_json(const QJsonObject& object) {
     config.packetDelay = static_cast<std::uint32_t>(object.value("packetDelay").toInt());
     config.heartbeatTimeoutMs = static_cast<std::uint32_t>(object.value("heartbeatTimeoutMs").toInt());
     config.frameRate = static_cast<std::uint32_t>(object.value("frameRate").toInt());
+    config.imageSource = object.value("imageSource").toString().toStdString();
+    config.builtinPattern = object.value("builtinPattern").toString("gradient").toStdString();
+    config.builtinColor = object.value("builtinColor").toBool(false);
+    config.imageCache = object.value("imageCache").toBool(true);
     config.imagePath = object.value("imagePath").toString().toStdString();
     const auto validation = camera::core::validate(config);
     if (!validation.valid()) throw std::runtime_error(validation.errors.front());
@@ -115,6 +131,16 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* xml = addAction(QStringLiteral("XML 预览"));
     auto* save = addAction(QStringLiteral("保存配置"));
     auto* load = addAction(QStringLiteral("载入配置"));
+    toolbar->addSeparator();
+    toolbar->addWidget(new QLabel(QStringLiteral("日志级别："), toolbar));
+    logLevel_ = new QComboBox(toolbar);
+    for (const auto level : {spdlog::level::trace, spdlog::level::debug, spdlog::level::info,
+                             spdlog::level::warn, spdlog::level::err}) {
+        logLevel_->addItem(log_level_name(level), static_cast<int>(level));
+    }
+    const auto activeLevel = static_cast<int>(camera::infra::Logging::level());
+    logLevel_->setCurrentIndex(std::max(0, logLevel_->findData(activeLevel)));
+    toolbar->addWidget(logLevel_);
     connect(create, &QAction::triggered, this, &MainWindow::createCamera);
     connect(edit, &QAction::triggered, this, &MainWindow::editCamera);
     connect(refreshProfilesAction, &QAction::triggered, this, &MainWindow::refreshProfiles);
@@ -123,6 +149,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     connect(xml, &QAction::triggered, this, &MainWindow::showXml);
     connect(save, &QAction::triggered, this, &MainWindow::saveConfig);
     connect(load, &QAction::triggered, this, &MainWindow::loadConfig);
+    connect(logLevel_, &QComboBox::currentIndexChanged, this, [this] { saveLogLevel(); });
 
     auto* root = new QSplitter(this);
     cameraList_ = new QListWidget(root);
@@ -179,9 +206,16 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     refreshProfiles();
 }
 
+MainWindow::~MainWindow() {
+    // 启动线程可能在创建 Wintun 适配器，析构前必须汇合，避免访问已销毁的窗口。
+    if (startThread_.joinable()) startThread_.join();
+}
+
 void MainWindow::createCamera() { editCamera(); }
 
 void MainWindow::editCamera() {
+    // 后台启动相机期间禁止并发访问引擎门面，避免 camera_ 被同时重设。
+    if (starting_) return;
     QDialog dialog(this);
     dialog.setWindowTitle(engineClient_.backend().registers() ? QStringLiteral("编辑相机") : QStringLiteral("新建相机"));
     auto* form = new QFormLayout(&dialog);
@@ -190,36 +224,122 @@ void MainWindow::editCamera() {
     QLineEdit vendor(QString::fromStdString(config_.vendor), &dialog);
     QLineEdit model(QString::fromStdString(config_.model), &dialog);
     QLineEdit serial(QString::fromStdString(config_.serial), &dialog);
+    QLineEdit version(QString::fromStdString(config_.version), &dialog);
+    QLineEdit manufacturerInfo(QString::fromStdString(config_.manufacturerInfo), &dialog);
+    QLineEdit subnetMask(QString::fromStdString(config_.subnetMask.to_string()), &dialog);
+    QLineEdit gateway(QString::fromStdString(config_.gateway.to_string()), &dialog);
     QLineEdit httpPort(QString::number(config_.httpPort), &dialog);
     QLineEdit streamPort(QString::number(config_.gvspPort), &dialog);
     QLineEdit width(QString::number(config_.width), &dialog);
     QLineEdit height(QString::number(config_.height), &dialog);
+    QLineEdit frameRate(QString::number(config_.frameRate), &dialog);
+    QLineEdit packetSize(QString::number(config_.packetSize), &dialog);
+    QLineEdit packetDelay(QString::number(config_.packetDelay), &dialog);
+    QLineEdit heartbeat(QString::number(config_.heartbeatTimeoutMs), &dialog);
     QComboBox pixelFormat(&dialog);
     pixelFormat.addItem(QStringLiteral("Mono8"), static_cast<quint32>(camera::core::PixelFormat::Mono8));
     pixelFormat.addItem(QStringLiteral("RGB8"), static_cast<quint32>(camera::core::PixelFormat::RGB8));
-    pixelFormat.setCurrentIndex(config_.pixelFormat == camera::core::PixelFormat::RGB8 ? 1 : 0);
+    pixelFormat.addItem(QStringLiteral("BayerGR8"), static_cast<quint32>(camera::core::PixelFormat::BayerGR8));
+    pixelFormat.addItem(QStringLiteral("BayerRG8"), static_cast<quint32>(camera::core::PixelFormat::BayerRG8));
+    pixelFormat.addItem(QStringLiteral("BayerGB8"), static_cast<quint32>(camera::core::PixelFormat::BayerGB8));
+    pixelFormat.addItem(QStringLiteral("BayerBG8"), static_cast<quint32>(camera::core::PixelFormat::BayerBG8));
+    pixelFormat.setCurrentIndex(pixelFormat.findData(static_cast<quint32>(config_.pixelFormat)));
+    QComboBox imageSource(&dialog);
+    imageSource.addItem(QStringLiteral("内置图案"), QStringLiteral("builtin"));
+    imageSource.addItem(QStringLiteral("本地文件"), QStringLiteral("file"));
+    imageSource.addItem(QStringLiteral("本地目录"), QStringLiteral("directory"));
+    const bool builtinSource = config_.imageSource == "builtin" || config_.imageSource == "builtin-gradient-grid";
+    imageSource.setCurrentIndex(builtinSource ? 0 : (QFileInfo(imagePath_).isDir() ? 2 : 1));
+    QComboBox pattern(&dialog);
+    pattern.addItem(QStringLiteral("渐变"), QStringLiteral("gradient"));
+    pattern.addItem(QStringLiteral("棋盘格"), QStringLiteral("checkerboard"));
+    pattern.addItem(QStringLiteral("彩条"), QStringLiteral("colorbars"));
+    const auto patternName = QString::fromStdString(config_.builtinPattern);
+    const auto patternIndex = pattern.findData(patternName);
+    pattern.setCurrentIndex(patternIndex >= 0 ? patternIndex : 0);
+    QCheckBox patternColor(QStringLiteral("彩色"), &dialog);
+    patternColor.setChecked(config_.builtinColor);
+    QCheckBox imageCache(QStringLiteral("启动时缓存到内存（≤512MB）"), &dialog);
+    imageCache.setChecked(config_.imageCache);
     auto* image = new QWidget(&dialog);
     auto* imageLayout = new QHBoxLayout(image);
     imageLayout->setContentsMargins(0, 0, 0, 0);
     auto* imageLabel = new QLabel(imagePath_.isEmpty() ? QStringLiteral("未选择") : imagePath_, image);
-    auto* browse = new QPushButton(QStringLiteral("选择…"), image);
+    auto* browseFile = new QPushButton(QStringLiteral("选择文件…"), image);
+    auto* browseDirectory = new QPushButton(QStringLiteral("选择目录…"), image);
     imageLayout->addWidget(imageLabel, 1);
-    imageLayout->addWidget(browse);
-    connect(browse, &QPushButton::clicked, &dialog, [this, imageLabel] {
-        const auto path = QFileDialog::getOpenFileName(this, QStringLiteral("选择固定图像"), {}, QStringLiteral("Windows BMP (*.bmp)"));
-        if (!path.isEmpty()) { imagePath_ = path; imageLabel->setText(path); }
+    imageLayout->addWidget(browseFile);
+    imageLayout->addWidget(browseDirectory);
+    connect(browseFile, &QPushButton::clicked, &dialog, [this, imageLabel, &imageSource] {
+        const auto path = QFileDialog::getOpenFileName(this, QStringLiteral("选择固定图像"), {},
+                                                       QStringLiteral("图像 (*.bmp *.png *.jpg *.jpeg)"));
+        if (path.isEmpty()) return;
+        imagePath_ = path;
+        imageLabel->setText(path);
+        imageSource.setCurrentIndex(1);
     });
+    connect(browseDirectory, &QPushButton::clicked, &dialog, [this, imageLabel, &imageSource] {
+        const auto path = QFileDialog::getExistingDirectory(this, QStringLiteral("选择图像目录"));
+        if (path.isEmpty()) return;
+        imagePath_ = path;
+        imageLabel->setText(path);
+        imageSource.setCurrentIndex(2);
+    });
+    const auto addSection = [form](const QString& title) {
+        auto* label = new QLabel(QStringLiteral("<b>%1</b>").arg(title));
+        form->addRow(label);
+    };
+    addSection(QStringLiteral("设备"));
     form->addRow(QStringLiteral("设备 ID"), &id);
-    form->addRow(QStringLiteral("IPv4 接口"), &ip);
     form->addRow(QStringLiteral("厂商"), &vendor);
     form->addRow(QStringLiteral("型号"), &model);
     form->addRow(QStringLiteral("序列号"), &serial);
+    form->addRow(QStringLiteral("固件版本"), &version);
+    form->addRow(QStringLiteral("厂商信息"), &manufacturerInfo);
+    addSection(QStringLiteral("网络"));
+    form->addRow(QStringLiteral("IPv4 接口"), &ip);
+    form->addRow(QStringLiteral("子网掩码"), &subnetMask);
+    form->addRow(QStringLiteral("网关"), &gateway);
     form->addRow(QStringLiteral("HTTP 端口"), &httpPort);
     form->addRow(QStringLiteral("GVSP 默认端口"), &streamPort);
+    addSection(QStringLiteral("图像"));
     form->addRow(QStringLiteral("宽"), &width);
     form->addRow(QStringLiteral("高"), &height);
     form->addRow(QStringLiteral("像素格式"), &pixelFormat);
-    form->addRow(QStringLiteral("固定图像源"), image);
+    form->addRow(QStringLiteral("帧率 (fps)"), &frameRate);
+    form->addRow(QStringLiteral("图像源"), &imageSource);
+    form->addRow(QStringLiteral("内置图案"), &pattern);
+    form->addRow(QStringLiteral("图案彩色"), &patternColor);
+    form->addRow(QStringLiteral("图像路径"), image);
+    form->addRow(QStringLiteral("内存缓存"), &imageCache);
+    addSection(QStringLiteral("传输"));
+    form->addRow(QStringLiteral("包大小"), &packetSize);
+    form->addRow(QStringLiteral("包延迟 (µs)"), &packetDelay);
+    form->addRow(QStringLiteral("心跳超时 (ms)"), &heartbeat);
+    // 图像源切换联动：文件/目录源宽高跟随图像，图案与路径控件互相置灰。
+    const auto syncSourceFields = [&] {
+        const bool builtin = imageSource.currentData().toString() == QStringLiteral("builtin");
+        pattern.setEnabled(builtin);
+        patternColor.setEnabled(builtin);
+        width.setEnabled(builtin);
+        height.setEnabled(builtin);
+        imageCache.setEnabled(!builtin);
+        imageLabel->setEnabled(!builtin);
+        browseFile->setEnabled(!builtin);
+        browseDirectory->setEnabled(!builtin);
+        if (builtin) {
+            if (width.text().isEmpty()) width.setText(QString::number(config_.width));
+            if (height.text().isEmpty()) height.setText(QString::number(config_.height));
+        } else {
+            width.clear();
+            height.clear();
+            width.setPlaceholderText(QStringLiteral("跟随图像"));
+            height.setPlaceholderText(QStringLiteral("跟随图像"));
+        }
+    };
+    connect(&imageSource, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog,
+            [&syncSourceFields](int) { syncSourceFields(); });
+    syncSourceFields();
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     form->addRow(buttons);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -232,6 +352,10 @@ void MainWindow::editCamera() {
         next.vendor = vendor.text().toStdString();
         next.model = model.text().toStdString();
         next.serial = serial.text().toStdString();
+        next.version = version.text().toStdString();
+        next.manufacturerInfo = manufacturerInfo.text().toStdString();
+        next.subnetMask = camera::core::Ipv4Address::parse(subnetMask.text().toStdString());
+        next.gateway = camera::core::Ipv4Address::parse(gateway.text().toStdString());
         bool ok{};
         const auto parsePort = [&ok](const QLineEdit& edit) {
             const auto port = edit.text().toUInt(&ok);
@@ -240,12 +364,33 @@ void MainWindow::editCamera() {
         };
         next.httpPort = parsePort(httpPort);
         next.gvspPort = parsePort(streamPort);
-        next.width = width.text().toUInt(&ok);
-        if (!ok) throw std::runtime_error("width must be an integer");
-        next.height = height.text().toUInt(&ok);
-        if (!ok) throw std::runtime_error("height must be an integer");
+        const auto sourceType = imageSource.currentData().toString();
+        // 文件/目录源宽高跟随图像，保留档案原值，启动时按图像尺寸覆盖。
+        if (sourceType == QStringLiteral("builtin")) {
+            next.width = width.text().toUInt(&ok);
+            if (!ok) throw std::runtime_error("width must be an integer");
+            next.height = height.text().toUInt(&ok);
+            if (!ok) throw std::runtime_error("height must be an integer");
+        }
+        next.frameRate = frameRate.text().toUInt(&ok);
+        if (!ok) throw std::runtime_error("frameRate must be an integer");
+        next.packetSize = packetSize.text().toUInt(&ok);
+        if (!ok) throw std::runtime_error("packetSize must be an integer");
+        next.packetDelay = packetDelay.text().toUInt(&ok);
+        if (!ok) throw std::runtime_error("packetDelay must be an integer");
+        next.heartbeatTimeoutMs = heartbeat.text().toUInt(&ok);
+        if (!ok) throw std::runtime_error("heartbeatTimeoutMs must be an integer");
         next.pixelFormat = static_cast<camera::core::PixelFormat>(pixelFormat.currentData().toUInt());
-        next.imagePath = imagePath_.toStdString();
+        if (sourceType == QStringLiteral("builtin")) {
+            next.imageSource = "builtin";
+            next.imagePath.clear();
+            next.builtinPattern = pattern.currentData().toString().toStdString();
+            next.builtinColor = patternColor.isChecked();
+        } else {
+            next.imageSource = "file";
+            next.imagePath = imagePath_.toStdString();
+        }
+        next.imageCache = imageCache.isChecked();
         const auto validation = camera::core::validate(next);
         if (!validation.valid()) throw std::runtime_error(validation.errors.front());
         std::string error;
@@ -263,6 +408,8 @@ void MainWindow::editCamera() {
 }
 
 void MainWindow::saveConfig() {
+    // 后台启动相机期间禁止并发访问引擎门面，避免 camera_ 被同时重设。
+    if (starting_) return;
     if (!engineClient_.backend().registers()) return;
     const auto directory = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("virtual-cameras"));
     if (!QDir().mkpath(directory)) {
@@ -292,7 +439,30 @@ void MainWindow::saveConfig() {
     logOutcome(QStringLiteral("配置已保存 path=%1").arg(path));
 }
 
+void MainWindow::saveLogLevel() {
+    if (!logLevel_) return;
+    const auto level = static_cast<spdlog::level::level_enum>(logLevel_->currentData().toInt());
+    const auto directory = QCoreApplication::applicationDirPath();
+    const auto path = QDir(directory).filePath(QStringLiteral("camera-emulator.json"));
+    QSaveFile file(path);
+    QJsonObject document;
+    document.insert(QStringLiteral("logLevel"), log_level_name(level));
+    if (!file.open(QIODevice::WriteOnly) ||
+        file.write(QJsonDocument(document).toJson(QJsonDocument::Indented)) < 0 || !file.commit()) {
+        const auto message = QStringLiteral("日志级别保存失败 path=%1").arg(path);
+        log_ui_error("save-log-level", message);
+        QMessageBox::warning(this, QStringLiteral("日志级别保存失败"), message);
+        return;
+    }
+    camera::infra::Logging::set_level(level);
+    camera::infra::Logging::write(spdlog::level::info, "MainWindow", "log-level",
+                                  "level=" + log_level_name(level).toStdString() + " source=user-config");
+    logOutcome(QStringLiteral("日志级别已设置为 %1").arg(log_level_name(level)));
+}
+
 void MainWindow::loadConfig() {
+    // 后台启动相机期间禁止并发访问引擎门面，避免 camera_ 被同时重设。
+    if (starting_) return;
     const auto path = QFileDialog::getOpenFileName(this, QStringLiteral("载入相机配置"), configPath_, QStringLiteral("JSON 配置 (*.json)"));
     if (path.isEmpty()) return;
     QFile file(path);
@@ -371,9 +541,17 @@ void MainWindow::updateSelectedProfileDetails() {
         return;
     }
     const auto& config = profile.config;
+    const auto builtin = config.imageSource == "builtin" || config.imageSource == "builtin-gradient-grid";
+    const auto patternName = config.imageSource == "builtin-gradient-grid" ? std::string{"gradient"} : config.builtinPattern;
+    const auto imageSource = builtin
+        ? QStringLiteral("内置图案（%1，%2）")
+              .arg(QString::fromStdString(patternName), config.builtinColor ? QStringLiteral("彩色") : QStringLiteral("灰度"))
+        : QStringLiteral("%1（%2）")
+              .arg(QString::fromStdString(config.imagePath), config.imageCache ? QStringLiteral("内存缓存") : QStringLiteral("逐帧读取"));
+
     profileDetails_->setText(QStringLiteral("已选配置：%1\nIP：%2\n图像：%3\n分辨率：%4 × %5\n帧率：%6")
         .arg(QString::fromStdString(config.id), QString::fromStdString(config.ip.to_string()),
-             QString::fromStdString(config.imagePath))
+             imageSource)
         .arg(config.width).arg(config.height).arg(config.frameRate));
 }
 
@@ -394,26 +572,45 @@ void MainWindow::startCamera() {
         QMessageBox::warning(this, QStringLiteral("配置不可启动"), QString::fromStdString(profile.error));
         return;
     }
-    std::string error;
-    if (!engineClient_.backend().switch_and_start(profile.config, error)) {
-        const auto message = QStringLiteral("启动失败 camera=%1 reason=%2")
-            .arg(QString::fromStdString(profile.config.id), QString::fromStdString(error));
-        logOutcome(message);
-        log_ui_error("start-profile", message);
-        QMessageBox::critical(this, QStringLiteral("启动失败"), QString::fromStdString(error));
-        return;
-    }
-    config_ = profile.config;
-    imagePath_ = QString::fromStdString(config_.imagePath);
-    populateFeatures();
-    const auto peer = engineClient_.backend().peer_status();
-    logOutcome(QStringLiteral("相机配置已启动：%1，适配器=%2，主机端=%3，相机端=%4")
-        .arg(QString::fromStdString(config_.id), QString::fromStdString(peer.adapterName),
-             QString::fromStdString(peer.hostAddress.to_string()), QString::fromStdString(peer.cameraAddress.to_string())));
-    refreshStatus();
+    if (starting_) return;
+    starting_ = true;
+    stateLabel_->setText(QStringLiteral("状态：启动中…"));
+    auto config = profile.config;
+    const auto requestedId = config.id;
+    if (startThread_.joinable()) startThread_.join();
+    // Wintun 创建与地址就绪可能耗时数百毫秒，放到后台线程，避免阻塞界面。
+    startThread_ = std::thread([this, config, requestedId] {
+        std::string startError;
+        const bool started = engineClient_.backend().switch_and_start(config, startError);
+        QMetaObject::invokeMethod(
+            this,
+            [this, started, startError, config, requestedId] {
+                starting_ = false;
+                if (!started) {
+                    const auto message = QStringLiteral("启动失败 camera=%1 reason=%2")
+                        .arg(QString::fromStdString(requestedId), QString::fromStdString(startError));
+                    logOutcome(message);
+                    log_ui_error("start-profile", message);
+                    QMessageBox::critical(this, QStringLiteral("启动失败"), QString::fromStdString(startError));
+                    return;
+                }
+                config_ = config;
+                imagePath_ = QString::fromStdString(config_.imagePath);
+                populateFeatures();
+                const auto peer = engineClient_.backend().peer_status();
+                logOutcome(QStringLiteral("相机配置已启动：%1，适配器=%2，主机端=%3，相机端=%4")
+                    .arg(QString::fromStdString(config_.id), QString::fromStdString(peer.adapterName),
+                         QString::fromStdString(peer.hostAddress.to_string()),
+                         QString::fromStdString(peer.cameraAddress.to_string())));
+                refreshStatus();
+            },
+            Qt::QueuedConnection);
+    });
 }
 
 void MainWindow::stopCamera() {
+    // 后台启动相机期间禁止并发访问引擎门面，避免 camera_ 被同时重设。
+    if (starting_) return;
     engineClient_.backend().stop_acquisition();
     engineClient_.backend().stop();
     logOutcome(QStringLiteral("相机服务已停止。"));
@@ -421,6 +618,8 @@ void MainWindow::stopCamera() {
 }
 
 void MainWindow::showXml() {
+    // 后台启动相机期间禁止并发访问引擎门面，避免 camera_ 被同时重设。
+    if (starting_) return;
     const auto xml = QString::fromStdString(engineClient_.backend().xml_preview());
     if (xml.isEmpty()) {
         QMessageBox::information(this, QStringLiteral("XML 预览"), QStringLiteral("请先创建相机配置。"));
@@ -439,6 +638,7 @@ void MainWindow::showXml() {
 }
 
 void MainWindow::applyFeature() {
+    if (starting_) return;
     const auto* item = featureTree_->currentItem();
     if (!item) return;
     bool ok{};
@@ -457,10 +657,16 @@ void MainWindow::applyFeature() {
 }
 
 void MainWindow::refreshStatus() {
+    if (starting_) return;
     const auto status = engineClient_.backend().status();
-    stateLabel_->setText(status.state == camera::core::RuntimeState::Running
-        ? QStringLiteral("状态：运行中") : QStringLiteral("状态：已停止"));
     const auto peer = engineClient_.backend().peer_status();
+    if (status.state == camera::core::RuntimeState::Running) {
+        stateLabel_->setText(QStringLiteral("状态：采集中"));
+    } else if (peer.running) {
+        stateLabel_->setText(QStringLiteral("状态：运行中（等待客户端）"));
+    } else {
+        stateLabel_->setText(QStringLiteral("状态：已停止"));
+    }
     if (peer.running) {
         peerLabel_->setText(QStringLiteral("Wintun：就绪\n适配器：%1\n主机端：%2  相机端：%3")
             .arg(QString::fromStdString(peer.adapterName), QString::fromStdString(peer.hostAddress.to_string()),

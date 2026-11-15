@@ -61,6 +61,7 @@ add_library(camera_engine STATIC
     src/engine/gvcp_dispatcher.cpp
     src/engine/camera_instance.cpp
     src/engine/frame_pool.cpp
+    src/engine/pattern_generator.cpp
     src/engine/stream_controller.cpp
     src/engine/engine_facade.cpp
 )
@@ -105,9 +106,10 @@ if(WIN32)
     target_include_directories(camera_udp_transport PUBLIC src)
     target_link_libraries(camera_udp_transport PUBLIC ws2_32 iphlpapi)
 
-    add_library(camera_wintun_peer STATIC src/infra/win32/wintun_peer.cpp src/infra/tunnel_http_server.cpp)
+    add_library(camera_wintun_peer STATIC src/infra/win32/wintun_peer.cpp src/infra/tunnel_http_server.cpp
+        src/infra/win32/firewall_rule.cpp src/infra/win32/image_decoder.cpp)
     target_include_directories(camera_wintun_peer PUBLIC src PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/wintun/include)
-    target_link_libraries(camera_wintun_peer PUBLIC camera_core PRIVATE ws2_32 iphlpapi)
+    target_link_libraries(camera_wintun_peer PUBLIC camera_core PRIVATE ws2_32 iphlpapi ole32 oleaut32 windowscodecs)
 
     add_library(camera_logging STATIC src/infra/logging.cpp)
     target_include_directories(camera_logging PUBLIC src)
@@ -117,6 +119,17 @@ if(WIN32)
 
     add_executable(phase0_probe tools/phase0_probe.cpp)
     target_link_libraries(phase0_probe PRIVATE camera_udp_transport)
+
+    set(CAMERA_INOMV_SDK_DIR "" CACHE PATH "INOVANCE INOMV SDK development root (optional diagnostic probe)")
+    if(CAMERA_INOMV_SDK_DIR
+       AND EXISTS "${CAMERA_INOMV_SDK_DIR}/include/INOMVSDK/InovApi.h"
+       AND EXISTS "${CAMERA_INOMV_SDK_DIR}/lib/x64/INOVisionSDK.lib")
+        add_executable(inomv_sdk_probe tools/inomv_sdk_probe.cpp)
+        target_compile_definitions(inomv_sdk_probe PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        target_include_directories(inomv_sdk_probe PRIVATE "${CAMERA_INOMV_SDK_DIR}/include")
+        target_link_libraries(inomv_sdk_probe PRIVATE camera_engine
+            "${CAMERA_INOMV_SDK_DIR}/lib/x64/INOVisionSDK.lib")
+    endif()
 
 endif()
 
@@ -135,7 +148,7 @@ if(MSVC)
 endif()
 add_custom_command(TARGET camera_emulator POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:camera_emulator>/virtual-cameras"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/virtual-cameras/example-camera.json" "$<TARGET_FILE_DIR:camera_emulator>/virtual-cameras/example-camera.json"
+    COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/virtual-cameras -DTARGET_DIR=$<TARGET_FILE_DIR:camera_emulator>/virtual-cameras -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/deploy_default_profiles.cmake"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/wintun/bin/amd64/wintun.dll" "$<TARGET_FILE_DIR:camera_emulator>/wintun.dll")
 
 if(MSVC)
@@ -152,10 +165,12 @@ if(CAMERA_BUILD_TESTS)
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     )
     FetchContent_MakeAvailable(Catch2)
-    add_executable(camera_tests tests/unit/test_smoke.cpp tests/unit/test_gvcp_codec.cpp tests/unit/test_core.cpp tests/unit/test_camera_profile_catalog.cpp tests/unit/test_ipv4_udp_packet.cpp tests/unit/test_ipv4_tcp_packet.cpp tests/unit/test_tunnel_tcp.cpp tests/unit/test_session.cpp tests/unit/test_frame_pool.cpp tests/golden/test_gvcp_golden.cpp tests/golden/test_gvsp_golden.cpp tests/integration/test_stream_loopback.cpp tests/integration/test_gvcp_acquisition.cpp tests/integration/test_wintun_peer_loopback.cpp)
+    add_executable(camera_tests tests/unit/test_smoke.cpp tests/unit/test_gvcp_codec.cpp tests/unit/test_gvcp_dispatcher.cpp tests/unit/test_register_map_contract.cpp tests/unit/test_pattern_generator.cpp tests/unit/test_core.cpp tests/unit/test_camera_profile_catalog.cpp tests/unit/test_ipv4_udp_packet.cpp tests/unit/test_ipv4_tcp_packet.cpp tests/unit/test_tunnel_tcp.cpp tests/unit/test_session.cpp tests/unit/test_frame_pool.cpp tests/golden/test_gvcp_golden.cpp tests/golden/test_gvsp_golden.cpp tests/integration/test_stream_loopback.cpp tests/integration/test_gvcp_acquisition.cpp tests/integration/test_wintun_peer_loopback.cpp)
     target_include_directories(camera_tests PRIVATE src)
     target_compile_definitions(camera_tests PRIVATE CAMERA_TEST_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
     target_link_libraries(camera_tests PRIVATE Catch2::Catch2WithMain camera_protocol camera_core camera_engine camera_wintun_peer camera_udp_transport)
+    add_custom_command(TARGET camera_tests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/wintun/bin/amd64/wintun.dll" "$<TARGET_FILE_DIR:camera_tests>/wintun.dll")
     if(MSVC)
         target_compile_options(camera_tests PRIVATE /W4 /permissive- /utf-8)
     endif()

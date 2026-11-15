@@ -52,10 +52,12 @@ std::vector<std::byte> GvspCodec::payload(std::uint16_t, std::uint16_t blockId, 
     return result;
 }
 
-std::vector<std::byte> GvspCodec::trailer(std::uint16_t, std::uint16_t blockId, std::uint32_t packetId) {
+std::vector<std::byte> GvspCodec::trailer(std::uint16_t, std::uint16_t blockId, std::uint32_t packetId,
+                                          std::uint32_t height) {
     auto result = header(blockId, packetId, kContentTrailer, 8);
     put_be32(result.data() + 8, kImagePayloadType);
-    put_be32(result.data() + 12, 0);
+    // Dahua/INOVANCE 的 GenTL 从 trailer 的 data0 取帧高，标准镜像 trailer 该字段为保留。
+    put_be32(result.data() + 12, height);
     return result;
 }
 

@@ -1,6 +1,9 @@
 #include "infra/logging.hpp"
 
-#include <spdlog/sinks/rotating_file_sink.h>
+#include <spdlog/sinks/basic_file_sink.h>
+#include <iostream>
+#include <algorithm>
+#include <ctime>
 #include <filesystem>
 #include <mutex>
 #include <stdexcept>
@@ -8,25 +11,52 @@
 
 namespace camera::infra {
 namespace {
+
 std::mutex loggerMutex;
+std::filesystem::path logDirectory;
+std::string currentDay;
+spdlog::level::level_enum currentLevel = spdlog::level::info;
+
+std::string local_day() {
+    const auto now = std::time(nullptr);
+    std::tm local{};
+    localtime_s(&local, &now);
+    char text[16]{};
+    std::strftime(text, sizeof(text), "%Y-%m-%d", &local);
+    return text;
 }
+
+// 按本地日期写 camera-emulator-YYYY-MM-DD.log；跨日自动切换到新文件，旧文件永久保留。
+std::shared_ptr<spdlog::logger> make_daily_logger_locked(const std::string& day) {
+    const auto fileSink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(
+        (logDirectory / ("camera-emulator-" + day + ".log")).string(), false);
+    auto logger = std::make_shared<spdlog::logger>("camera-emulator", fileSink);
+    logger->set_pattern("%Y-%m-%dT%H:%M:%S.%e %^%l%$ %v");
+    logger->set_level(currentLevel);
+    logger->flush_on(spdlog::level::err);
+    spdlog::drop("camera-emulator");
+    spdlog::set_default_logger(logger);
+    return logger;
+}
+
+} // namespace
 
 std::shared_ptr<spdlog::logger> Logging::logger_;
 
-void Logging::initialize(std::string_view logDirectory) {
+void Logging::initialize(std::string_view directory, spdlog::level::level_enum level) {
     std::lock_guard lock(loggerMutex);
     if (logger_) return;
 
-    if (logDirectory.empty()) throw std::invalid_argument("log directory must not be empty");
-    const std::filesystem::path directory{std::string(logDirectory)};
-    std::filesystem::create_directories(directory);
-    const auto fileSink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(
-        (directory / "camera-emulator.log").string(), 4 * 1024 * 1024, 3, true);
-    logger_ = std::make_shared<spdlog::logger>("camera-emulator", fileSink);
-    logger_->set_pattern("%Y-%m-%dT%H:%M:%S.%e %^%l%$ %v");
-    logger_->set_level(spdlog::level::info);
-    logger_->flush_on(spdlog::level::err);
-    spdlog::set_default_logger(logger_);
+    if (directory.empty()) throw std::invalid_argument("log directory must not be empty");
+    logDirectory = std::filesystem::path{std::string(directory)};
+    std::filesystem::create_directories(logDirectory);
+    currentLevel = level;
+    try {
+        currentDay = local_day();
+        logger_ = make_daily_logger_locked(currentDay);
+    } catch (...) {
+        std::clog << "ERROR Logging initialize EXE 同级日志目录不可写：" << logDirectory.string() << '\n';
+    }
 }
 
 void Logging::shutdown() noexcept {
@@ -35,6 +65,7 @@ void Logging::shutdown() noexcept {
     logger_->flush();
     spdlog::drop("camera-emulator");
     logger_.reset();
+    currentDay.clear();
 }
 
 void Logging::write(spdlog::level::level_enum level, std::string_view module,
@@ -42,11 +73,44 @@ void Logging::write(spdlog::level::level_enum level, std::string_view module,
     try {
         std::lock_guard lock(loggerMutex);
         if (logger_) {
+            const auto today = local_day();
+            if (today != currentDay) {
+                logger_ = make_daily_logger_locked(today);
+                currentDay = today;
+            }
             logger_->log(level, "{} {} {}", module, source, message);
             if (level >= spdlog::level::err) logger_->flush();
+        } else if (level >= spdlog::level::err) {
+            std::clog << "ERROR " << module << ' ' << source << ' ' << message << '\n';
         }
     } catch (...) {
     }
+}
+
+void Logging::set_level(spdlog::level::level_enum level) noexcept {
+    std::lock_guard lock(loggerMutex);
+    currentLevel = level;
+    if (logger_) logger_->set_level(level);
+}
+
+std::string Logging::hex(std::span<const std::byte> bytes, std::size_t limit) {
+    static constexpr char digits[] = "0123456789ABCDEF";
+    const auto count = std::min(bytes.size(), limit);
+    std::string result;
+    result.reserve(count * 3 + 16);
+    for (std::size_t index = 0; index < count; ++index) {
+        if (index != 0) result.push_back(' ');
+        const auto value = std::to_integer<unsigned int>(bytes[index]);
+        result.push_back(digits[(value >> 4) & 0x0f]);
+        result.push_back(digits[value & 0x0f]);
+    }
+    if (bytes.size() > limit) result += " truncated=1";
+    return result;
+}
+
+spdlog::level::level_enum Logging::level() noexcept {
+    std::lock_guard lock(loggerMutex);
+    return logger_ ? logger_->level() : spdlog::level::off;
 }
 
 } // namespace camera::infra

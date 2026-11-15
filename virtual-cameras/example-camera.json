@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
   "id": "example-camera",
-  "vendor": "CameraEmulator",
+  "vendor": "INOVANCE",
   "model": "VirtualGigE",
   "serial": "CE000001",
   "version": "1.0.0",
-  "manufacturerInfo": "Standard GigE Vision simulator",
+  "manufacturerInfo": "INOVANCE",
   "ip": "169.254.109.16",
   "subnetMask": "255.255.0.0",
   "gateway": "0.0.0.0",
@@ -18,5 +18,6 @@
   "packetDelay": 0,
   "heartbeatTimeoutMs": 3000,
   "frameRate": 10,
-  "imagePath": "C:/CameraImages/example.bmp"
+  "imagePath": "C:/CameraImages/example.bmp",
+  "imageCache": true
 }

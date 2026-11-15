@@ -1,6 +1,7 @@
 #include "protocol/genicam_xml_generator.hpp"
 
 #include <algorithm>
+#include <map>
 #include <sstream>
 #include <string_view>
 
@@ -71,15 +72,29 @@ void emit_register(std::ostringstream& xml, const core::RegisterSpec& reg,
     xml << "  </" << kind << ">\n";
 }
 
-void emit_feature(std::ostringstream& xml, const core::FeatureSpec& feature,
-                  const core::RegisterMap& map) {
+// 同一地址只生成一个寄存器节点，多个特性共享同一个 pValue，避免“同址双节点”。
+std::string ensure_register_node(std::ostringstream& xml, const core::RegisterMap& map,
+                                 const core::FeatureSpec& feature, std::string nodeName, bool asString,
+                                 std::map<std::uint32_t, std::string>& nodes) {
+    if (!nodeName.ends_with("Register")) nodeName += "Register";
+    const auto existing = nodes.find(feature.address);
+    if (existing != nodes.end()) return existing->second;
+    if (const auto* reg = find_register(map, feature.address)) {
+        emit_register(xml, *reg, nodeName, asString);
+        nodes[feature.address] = nodeName;
+    }
+    return nodeName;
+}
+
+void emit_feature(std::ostringstream& xml, const core::FeatureSpec& feature, const core::RegisterMap& map,
+                  std::map<std::uint32_t, std::string>& nodes) {
     const auto name = escape(feature.name);
     if (feature.kind == core::FeatureKind::String) {
+        const auto registerName = ensure_register_node(xml, map, feature, feature.name, true, nodes);
         xml << "  <String Name=\"" << name << "\" NameSpace=\"Standard\">\n"
             << "    <DisplayName>" << escape(feature.displayName) << "</DisplayName>\n"
-            << "    <pValue>" << feature.name << "Register</pValue>\n"
+            << "    <pValue>" << registerName << "</pValue>\n"
             << "  </String>\n";
-        if (const auto* reg = find_register(map, feature.address)) emit_register(xml, *reg, feature.name, true);
         return;
     }
 
@@ -90,6 +105,10 @@ void emit_feature(std::ostringstream& xml, const core::FeatureSpec& feature,
     case core::FeatureKind::Boolean: nodeType = "Boolean"; break;
     default: break;
     }
+    const auto registerName = ensure_register_node(
+        xml, map, feature,
+        feature.name,
+        false, nodes);
     xml << "  <" << nodeType << " Name=\"" << name << "\" NameSpace=\"Standard\">\n"
         << "    <DisplayName>" << escape(feature.displayName) << "</DisplayName>\n";
     if (!feature.description.empty()) xml << "    <Description>" << escape(feature.description) << "</Description>\n";
@@ -101,25 +120,18 @@ void emit_feature(std::ostringstream& xml, const core::FeatureSpec& feature,
         }
     }
     if (feature.kind == core::FeatureKind::Command) {
-        const std::string registerName = feature.address == 0x124 ? "AcquisitionCommandRegister" : feature.name + "Register";
         xml << "    <pValue>" << registerName << "</pValue>\n"
             << "    <CommandValue>" << feature.commandValue << "</CommandValue>\n"
             << "  </Command>\n";
-        if (feature.name == "AcquisitionStart") {
-            if (const auto* reg = find_register(map, feature.address)) emit_register(xml, *reg, registerName, false);
-        } else if (feature.name != "AcquisitionStop") {
-            if (const auto* reg = find_register(map, feature.address)) emit_register(xml, *reg, registerName, false);
-        }
         return;
     }
-    xml << "    <pValue>" << name << "Register</pValue>\n";
+    xml << "    <pValue>" << registerName << "</pValue>\n";
     if (feature.kind == core::FeatureKind::Integer) {
         xml << "    <Min>" << feature.minimum << "</Min>\n"
             << "    <Max>" << feature.maximum << "</Max>\n"
             << "    <Inc>" << feature.increment << "</Inc>\n";
     }
     xml << "  </" << nodeType << ">\n";
-    if (const auto* reg = find_register(map, feature.address)) emit_register(xml, *reg, feature.name, false);
 }
 
 } // namespace
@@ -161,7 +173,8 @@ std::string GenicamXmlGenerator::generate(const core::RegisterMap& registerMap) 
     emit_category(xml, "AcquisitionControl", acquisition);
     emit_category(xml, "TransportLayerControl", transport);
 
-    for (const auto& feature : registerMap.features()) emit_feature(xml, feature, registerMap);
+    std::map<std::uint32_t, std::string> registerNodes;
+    for (const auto& feature : registerMap.features()) emit_feature(xml, feature, registerMap, registerNodes);
     xml << "  <Port Name=\"Device\" NameSpace=\"Standard\"/>\n"
         << "</RegisterDescription>\n";
     return xml.str();

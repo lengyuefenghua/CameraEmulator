@@ -1,6 +1,14 @@
 #include "infra/tunnel_http_server.hpp"
 
+#include "infra/logging.hpp"
+
 #include <format>
+
+namespace {
+std::string ipv4_text(std::uint32_t value) {
+    return std::format("{}.{}.{}.{}", (value >> 24) & 0xff, (value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff);
+}
+} // namespace
 
 namespace camera::infra {
 namespace {
@@ -82,12 +90,18 @@ std::vector<TcpSegment> TunnelHttpServer::send_due() {
     for (auto connection = connections_.begin(); connection != connections_.end();) {
         auto& state = connection->second;
         if (now - state.lastActivity >= kIdleTimeout) {
+            Logging::write(spdlog::level::err, "TunnelHttpServer", "timeout",
+                           std::format("camera={} XML TCP 会话超时 peer={}:{}", ipv4_text(cameraAddress_),
+                                       ipv4_text(state.pending.destinationAddress), state.pending.destinationPort));
             connection = connections_.erase(connection);
             continue;
         }
         if (!state.pending.payload.empty() || state.pending.has(TcpFlag::Syn) || state.pending.has(TcpFlag::Fin)) {
             if (now - state.lastActivity >= kRetransmitInterval) {
                 if (state.retransmissions == kMaximumRetransmissions) {
+                    Logging::write(spdlog::level::err, "TunnelHttpServer", "retransmit-exhausted",
+                                   std::format("camera={} XML TCP 重传耗尽 peer={}:{}", ipv4_text(cameraAddress_),
+                                               ipv4_text(state.pending.destinationAddress), state.pending.destinationPort));
                     connection = connections_.erase(connection);
                     continue;
                 }

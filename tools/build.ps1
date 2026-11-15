@@ -10,11 +10,21 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $cmake = 'G:\QT\Tools\CMake_64\bin\cmake.exe'
 $ninja = 'G:\QT\Tools\Ninja\ninja.exe'
-$vsVars = 'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvarsall.bat'
-$python = 'C:\Users\wtg\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe'
+$vsVars = @(
+    'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvarsall.bat',
+    'C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvarsall.bat',
+    'C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvarsall.bat'
+) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+$python = @(
+    'C:\Users\wtg\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe',
+    'C:\Program Files\Python312\python.exe'
+) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 $qtRoot = 'G:\QT\6.8.3\msvc2022_64'
 $qtBin = Join-Path $qtRoot 'bin'
-$msvcRedist = 'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Redist\MSVC\14.44.35112\x64\Microsoft.VC143.CRT'
+$msvcRedist = @(
+    'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Redist\MSVC\14.44.35112\x64\Microsoft.VC143.CRT',
+    'C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Redist\MSVC\14.44.35112\x64\Microsoft.VC143.CRT'
+) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 $packageDir = Join-Path $repo 'dist\camera_emulator'
 $buildDir = Join-Path $repo '.build\windows-debug'
 $releaseDir = Join-Path $repo '.build\windows-release'
@@ -47,7 +57,7 @@ $cmakeCommand = switch ($Action) {
         else { '"' + $cmake + '" --build --preset windows-debug && "' + $cmake + '" --build ' + '"' + (Join-Path $repo '.build\windows-debug') + '" --target test' }
     }
     'xml-test' { '"' + $cmake + '" --build --preset windows-debug --target camera_xml_dump && "' + (Join-Path $repo '.build\windows-debug\camera_xml_dump.exe') + '" "' + (Join-Path $repo '.build\windows-debug\generated-camera.xml') + '" && "' + $python + '" "' + (Join-Path $repo 'tools\validate_xml.py') + '" "' + (Join-Path $repo '.build\windows-debug\generated-camera.xml') + '" --schema "' + (Join-Path $repo '.reference\aravis\src\GenApiSchema_Version_1_1.xsd') + '" --contract "' + (Join-Path $repo 'tests\fixtures\xml_contract.json') + '"' }
-    'package' { '"' + $cmake + '" --preset windows-release && "' + $cmake + '" --build --preset windows-release --target clean && "' + $cmake + '" --build --preset windows-release --target camera_emulator && "' + $cmake + '" -E make_directory "' + $packageDir + '" && "' + $cmake + '" -E copy_if_different "' + $releaseExe + '" "' + $packageDir + '\camera_emulator.exe" && "' + $cmake + '" -E make_directory "' + $packageDir + '\virtual-cameras" && "' + $cmake + '" -E copy_if_different "' + (Join-Path $repo 'virtual-cameras\example-camera.json') + '" "' + $packageDir + '\virtual-cameras\example-camera.json" && "' + $cmake + '" -E copy_if_different "' + (Join-Path $repo 'wintun\bin\amd64\wintun.dll') + '" "' + $packageDir + '\wintun.dll" && "' + $cmake + '" -E copy_directory "' + $msvcRedist + '" "' + $packageDir + '" && "' + (Join-Path $qtBin 'windeployqt.exe') + '" --release --no-translations --dir "' + $packageDir + '" "' + (Join-Path $packageDir 'camera_emulator.exe') + '"' }
+    'package' { '"' + $cmake + '" --preset windows-release && "' + $cmake + '" --build --preset windows-release --target clean && "' + $cmake + '" --build --preset windows-release --target camera_emulator && "' + $cmake + '" -E make_directory "' + $packageDir + '" && "' + $cmake + '" -E copy_if_different "' + $releaseExe + '" "' + $packageDir + '\camera_emulator.exe" && "' + $cmake + '" -E make_directory "' + $packageDir + '\virtual-cameras" && "' + $cmake + '" -DSOURCE_DIR="' + (Join-Path $repo 'virtual-cameras') + '" -DTARGET_DIR="' + $packageDir + '\virtual-cameras" -P "' + (Join-Path $repo 'tools\deploy_default_profiles.cmake') + '" && "' + $cmake + '" -E copy_if_different "' + (Join-Path $repo 'wintun\bin\amd64\wintun.dll') + '" "' + $packageDir + '\wintun.dll" && "' + $cmake + '" -E copy_directory "' + $msvcRedist + '" "' + $packageDir + '" && "' + (Join-Path $qtBin 'windeployqt.exe') + '" --release --no-translations --dir "' + $packageDir + '" "' + (Join-Path $packageDir 'camera_emulator.exe') + '"' }
     'run' { '"' + $runPath + '"' }
 }
 
@@ -68,4 +78,3 @@ try {
 finally {
     Pop-Location
 }
-

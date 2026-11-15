@@ -1,0 +1,14 @@
+{
+  "level": "full",
+  "phase": "finishing",
+  "grilled": true,
+  "designConfirmed": false,
+  "planReviewed": false,
+  "reviewed": true,
+  "archived": true,
+  "designDemo": false,
+  "confirmWaived": false,
+  "reviewSessionID": null,
+  "reviewFallback": false,
+  "followUps": []
+}

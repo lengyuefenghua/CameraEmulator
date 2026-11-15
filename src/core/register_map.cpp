@@ -1,8 +1,14 @@
 #include "core/register_map.hpp"
 
+#include "core/register_addresses.hpp"
+
+#include <sstream>
+
 #include <algorithm>
 #include <array>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace camera::core {
 namespace {
@@ -20,45 +26,82 @@ constexpr std::uint32_t kVersionString = 0x00000088;
 constexpr std::uint32_t kManufacturerInfo = 0x000000a8;
 constexpr std::uint32_t kSerial = 0x000000d8;
 constexpr std::uint32_t kUserName = 0x000000e8;
-constexpr std::uint32_t kWidth = 0x00000100;
-constexpr std::uint32_t kHeight = 0x00000104;
-constexpr std::uint32_t kPixelFormat = 0x00000128;
-constexpr std::uint32_t kAcquisitionCommand = 0x00000124;
-constexpr std::uint32_t kAcquisitionMode = 0x0000012c;
-constexpr std::uint32_t kFramePeriod = 0x00000138;
-constexpr std::uint32_t kTriggerMode = 0x00000300;
-constexpr std::uint32_t kTriggerSource = 0x00000304;
-constexpr std::uint32_t kTriggerActivation = 0x00000308;
-constexpr std::uint32_t kTriggerSoftware = 0x0000030c;
-constexpr std::uint32_t kSensorHeight = 0x00000118;
-constexpr std::uint32_t kSensorWidth = 0x0000011c;
+// 厂商特性寄存器统一在 0x00010000 起，避开 Bootstrap 与 XML URL 窗口。
+constexpr std::uint32_t kWidth = addresses::kWidth;
+constexpr std::uint32_t kHeight = addresses::kHeight;
+constexpr std::uint32_t kPixelFormat = addresses::kPixelFormat;
+constexpr std::uint32_t kAcquisitionCommand = addresses::kAcquisitionCommand;
+constexpr std::uint32_t kAcquisitionMode = addresses::kAcquisitionMode;
+constexpr std::uint32_t kFramePeriod = addresses::kFramePeriod;
+constexpr std::uint32_t kTriggerMode = addresses::kTriggerMode;
+constexpr std::uint32_t kTriggerSelector = addresses::kTriggerSelector;
+constexpr std::uint32_t kTriggerSource = addresses::kTriggerSource;
+constexpr std::uint32_t kTriggerActivation = addresses::kTriggerActivation;
+constexpr std::uint32_t kTriggerSoftware = addresses::kTriggerSoftware;
+constexpr std::uint32_t kSensorHeight = addresses::kSensorHeight;
+constexpr std::uint32_t kSensorWidth = addresses::kSensorWidth;
+constexpr std::uint32_t kPayloadSize = addresses::kPayloadSize;
+constexpr std::uint32_t kUserSetSelector = addresses::kUserSetSelector;
+constexpr std::uint32_t kUserSetDefault = addresses::kUserSetDefault;
+constexpr std::uint32_t kUserSetSave = addresses::kUserSetSave;
+constexpr std::uint32_t kUserSetLoad = addresses::kUserSetLoad;
+constexpr std::uint32_t kExposureTime = addresses::kExposureTime;
+constexpr std::uint32_t kExposureAuto = addresses::kExposureAuto;
+constexpr std::uint32_t kGain = addresses::kGain;
+constexpr std::uint32_t kGainAuto = addresses::kGainAuto;
+constexpr std::uint32_t kBlackLevel = addresses::kBlackLevel;
+constexpr std::uint32_t kGamma = addresses::kGamma;
+constexpr std::uint32_t kBalanceWhiteAuto = addresses::kBalanceWhiteAuto;
+constexpr std::uint32_t kBalanceRatioSelector = addresses::kBalanceRatioSelector;
+constexpr std::uint32_t kBalanceRatio = addresses::kBalanceRatio;
+constexpr std::uint32_t kReverseX = addresses::kReverseX;
+constexpr std::uint32_t kReverseY = addresses::kReverseY;
+constexpr std::uint32_t kTestPattern = addresses::kTestPattern;
+constexpr std::uint32_t kTestPatternColor = addresses::kTestPatternColor;
 constexpr std::uint32_t kChannelCount = 0x00000904;
-constexpr std::uint32_t kHeartbeat = 0x00000938;
+constexpr std::uint32_t kHeartbeat = addresses::kHeartbeatTimeout;
 constexpr std::uint32_t kTimestampFrequencyHigh = 0x0000093c;
 constexpr std::uint32_t kTimestampFrequencyLow = 0x00000940;
 constexpr std::uint32_t kTimestampControl = 0x00000944;
 constexpr std::uint32_t kTimestampHigh = 0x00000948;
 constexpr std::uint32_t kTimestampLow = 0x0000094c;
 constexpr std::uint32_t kCcp = 0x00000a00;
-constexpr std::uint32_t kStreamPort = 0x00000d00;
-constexpr std::uint32_t kPacketSize = 0x00000d04;
-constexpr std::uint32_t kPacketDelay = 0x00000d08;
-constexpr std::uint32_t kStreamIp = 0x00000d18;
+constexpr std::uint32_t kStreamPort = addresses::kStreamPort;
+constexpr std::uint32_t kPacketSize = addresses::kStreamPacketSize;
+constexpr std::uint32_t kPacketDelay = addresses::kStreamPacketDelay;
+constexpr std::uint32_t kStreamIp = addresses::kStreamDestination;
 
 std::vector<EnumEntry> pixel_entries() {
     return {{"Mono8", static_cast<std::uint32_t>(PixelFormat::Mono8)},
-            {"RGB8", static_cast<std::uint32_t>(PixelFormat::RGB8)}};
+            {"RGB8", static_cast<std::uint32_t>(PixelFormat::RGB8)},
+            {"BayerGR8", static_cast<std::uint32_t>(PixelFormat::BayerGR8)},
+            {"BayerRG8", static_cast<std::uint32_t>(PixelFormat::BayerRG8)},
+            {"BayerGB8", static_cast<std::uint32_t>(PixelFormat::BayerGB8)},
+            {"BayerBG8", static_cast<std::uint32_t>(PixelFormat::BayerBG8)}};
+}
+
+bool is_bayer(PixelFormat format) {
+    return format == PixelFormat::BayerGR8 || format == PixelFormat::BayerRG8 ||
+           format == PixelFormat::BayerGB8 || format == PixelFormat::BayerBG8;
 }
 
 std::vector<EnumEntry> acquisition_modes() {
-    return {{"Continuous", 1}, {"SingleFrame", 2}, {"MultiFrame", 3}};
+    return {{"Continuous", 0}, {"SingleFrame", 1}, {"MultiFrame", 2}};
 }
 
 std::vector<EnumEntry> on_off() { return {{"Off", 0}, {"On", 1}}; }
 
+std::vector<EnumEntry> auto_modes() { return {{"Off", 0}, {"Once", 1}, {"Continuous", 2}}; }
+
 } // namespace
 
 RegisterMap::RegisterMap(CameraConfig config) : config_(std::move(config)) {
+    // 传感器尺寸在构造时固定：优先使用配置显式值，否则以输出几何作为传感器。；
+    sensorWidth_ = config_.sensorWidth != 0 ? config_.sensorWidth : config_.width;
+    sensorHeight_ = config_.sensorHeight != 0 ? config_.sensorHeight : config_.height;
+    // XML 只能在构造时给一次快照：Offset 给满量程（传感器减 1），真实可写范围由 write_u32 按当前 RoI 动态判定。
+    const auto offsetXMax = sensorWidth_ > 0 ? sensorWidth_ - 1 : 0;
+    const auto offsetYMax = sensorHeight_ > 0 ? sensorHeight_ - 1 : 0;
     add_scalar("GevVersion", kVersion, 0x00020002, RegisterAccess::ReadOnly);
     add_scalar("GevDeviceMode", kDeviceMode, 0x80000000, RegisterAccess::ReadOnly);
     add_scalar("GevDeviceMACAddressHigh", kMacHigh, 0x00000200, RegisterAccess::ReadOnly);
@@ -72,31 +115,79 @@ RegisterMap::RegisterMap(CameraConfig config) : config_(std::move(config)) {
     add_string("DeviceManufacturerInfo", kManufacturerInfo, 48, config_.manufacturerInfo, "DeviceManufacturerInfo");
     add_string("DeviceID", kSerial, 16, config_.serial, "DeviceID");
     add_string("UserDefinedName", kUserName, 16, config_.id);
-    add_scalar("SensorHeightRegister", kSensorHeight, config_.height, RegisterAccess::ReadOnly,
+    add_scalar("SensorHeightRegister", kSensorHeight, sensorHeight_, RegisterAccess::ReadOnly,
                "SensorHeight", FeatureKind::Integer, 1, 16384);
-    add_scalar("SensorWidthRegister", kSensorWidth, config_.width, RegisterAccess::ReadOnly,
+    add_scalar("SensorWidthRegister", kSensorWidth, sensorWidth_, RegisterAccess::ReadOnly,
                "SensorWidth", FeatureKind::Integer, 1, 16384);
-    add_scalar("OffsetXRegister", 0x130, 0, RegisterAccess::ReadWrite,
-               "OffsetX", FeatureKind::Integer, 0, config_.width);
-    add_scalar("OffsetYRegister", 0x134, 0, RegisterAccess::ReadWrite,
-               "OffsetY", FeatureKind::Integer, 0, config_.height);
+    add_scalar("OffsetXRegister", addresses::kOffsetX, 0, RegisterAccess::ReadWrite,
+               "OffsetX", FeatureKind::Integer, 0, offsetXMax);
+    add_scalar("OffsetYRegister", addresses::kOffsetY, 0, RegisterAccess::ReadWrite,
+               "OffsetY", FeatureKind::Integer, 0, offsetYMax);
     add_scalar("WidthRegister", kWidth, config_.width, RegisterAccess::ReadWrite,
-               "Width", FeatureKind::Integer, 1, 16384);
+               "Width", FeatureKind::Integer, 1, sensorWidth_);
     add_scalar("HeightRegister", kHeight, config_.height, RegisterAccess::ReadWrite,
-               "Height", FeatureKind::Integer, 1, 16384);
-    add_scalar("BinningHorizontalRegister", 0x108, 1, RegisterAccess::ReadWrite,
+               "Height", FeatureKind::Integer, 1, sensorHeight_);
+    add_scalar("BinningHorizontalRegister", addresses::kBinningHorizontal, 1, RegisterAccess::ReadWrite,
                "BinningHorizontal", FeatureKind::Integer, 1, 16);
-    add_scalar("BinningVerticalRegister", 0x10c, 1, RegisterAccess::ReadWrite,
+    add_scalar("BinningVerticalRegister", addresses::kBinningVertical, 1, RegisterAccess::ReadWrite,
                "BinningVertical", FeatureKind::Integer, 1, 16);
     add_scalar("PixelFormatRegister", kPixelFormat, static_cast<std::uint32_t>(config_.pixelFormat),
                RegisterAccess::ReadWrite, "PixelFormat", FeatureKind::Enumeration, 0, 0xffffffff, pixel_entries());
+    add_scalar("PayloadSizeRegister", kPayloadSize,
+               static_cast<std::uint32_t>(config_.width) * config_.height *
+                   (config_.pixelFormat == PixelFormat::RGB8 ? 3u : 1u),
+               RegisterAccess::ReadOnly, "PayloadSize", FeatureKind::Integer, 0, 0x08000000);
+    add_scalar("UserSetSelectorRegister", kUserSetSelector, 0, RegisterAccess::ReadWrite,
+               "UserSetSelector", FeatureKind::Enumeration, 0, 1, {{"Default", 0}, {"UserSet1", 1}});
+    add_scalar("UserSetDefaultRegister", kUserSetDefault, 0, RegisterAccess::ReadWrite,
+               "UserSetDefault", FeatureKind::Enumeration, 0, 1, {{"Default", 0}, {"UserSet1", 1}});
+    add_scalar("ExposureTimeRegister", kExposureTime, 10000, RegisterAccess::ReadWrite,
+               "ExposureTime", FeatureKind::Integer, 10, 10000000);
+    add_scalar("ExposureAutoRegister", kExposureAuto, 0, RegisterAccess::ReadWrite,
+               "ExposureAuto", FeatureKind::Enumeration, 0, 2, auto_modes());
+    add_scalar("GainRegister", kGain, 0, RegisterAccess::ReadWrite,
+               "Gain", FeatureKind::Integer, 0, 48);
+    add_scalar("GainAutoRegister", kGainAuto, 0, RegisterAccess::ReadWrite,
+               "GainAuto", FeatureKind::Enumeration, 0, 2, auto_modes());
+    add_scalar("BlackLevelRegister", kBlackLevel, 0, RegisterAccess::ReadWrite,
+               "BlackLevel", FeatureKind::Integer, 0, 255);
+    add_scalar("GammaRegister", kGamma, 100, RegisterAccess::ReadWrite,
+               "Gamma", FeatureKind::Integer, 10, 400);
+    add_scalar("BalanceWhiteAutoRegister", kBalanceWhiteAuto, 0, RegisterAccess::ReadWrite,
+               "BalanceWhiteAuto", FeatureKind::Enumeration, 0, 2, auto_modes());
+    add_scalar("BalanceRatioSelectorRegister", kBalanceRatioSelector, 0, RegisterAccess::ReadWrite,
+               "BalanceRatioSelector", FeatureKind::Enumeration, 0, 2,
+               {{"Red", 0}, {"Green", 1}, {"Blue", 2}});
+    add_scalar("BalanceRatioRegister", kBalanceRatio, 1024, RegisterAccess::ReadWrite,
+               "BalanceRatio", FeatureKind::Integer, 0, 4095);
+    add_scalar("ReverseXRegister", kReverseX, 0, RegisterAccess::ReadWrite,
+               "ReverseX", FeatureKind::Boolean, 0, 1);
+    add_scalar("ReverseYRegister", kReverseY, 0, RegisterAccess::ReadWrite,
+               "ReverseY", FeatureKind::Boolean, 0, 1);
+    // 内置图案运行时可切换；档案的 builtinPattern 仅作为启动默认值。
+    const auto builtinSource = config_.imageSource == "builtin" || config_.imageSource == "builtin-gradient-grid";
+    const auto patternValue = !builtinSource ? 0u
+        : config_.imageSource == "builtin-gradient-grid" || config_.builtinPattern == "gradient" ? 1u
+        : config_.builtinPattern == "checkerboard" ? 2u
+        : config_.builtinPattern == "colorbars" ? 3u : 0u;
+    add_scalar("TestPatternRegister", kTestPattern, patternValue, RegisterAccess::ReadWrite,
+               "TestPattern", FeatureKind::Enumeration, 0, 3,
+               {{"Off", 0}, {"Gradient", 1}, {"Checkerboard", 2}, {"ColorBars", 3}});
+    add_scalar("TestPatternColorModeRegister", kTestPatternColor, config_.builtinColor ? 1u : 0u,
+               RegisterAccess::ReadWrite, "TestPatternColorMode", FeatureKind::Boolean, 0, 1);
+    add_scalar("UserSetSaveRegister", kUserSetSave, 0, RegisterAccess::WriteOnly,
+               "UserSetSave", FeatureKind::Command, 0, 1);
+    add_scalar("UserSetLoadRegister", kUserSetLoad, 0, RegisterAccess::WriteOnly,
+               "UserSetLoad", FeatureKind::Command, 0, 1);
     add_scalar("AcquisitionCommandRegister", kAcquisitionCommand, 0, RegisterAccess::WriteOnly,
                "AcquisitionStart", FeatureKind::Command, 0, 1);
     features_.push_back({"AcquisitionStop", "Acquisition Stop", "AcquisitionControl", {},
                          FeatureKind::Command, kAcquisitionCommand, 4, RegisterAccess::WriteOnly,
                          0, 0, 1, 0, 0, {}});
-    add_scalar("AcquisitionModeRegister", kAcquisitionMode, 1, RegisterAccess::ReadWrite,
-               "AcquisitionMode", FeatureKind::Enumeration, 1, 3, acquisition_modes());
+    add_scalar("AcquisitionModeRegister", kAcquisitionMode, 0, RegisterAccess::ReadWrite,
+               "AcquisitionMode", FeatureKind::Enumeration, 0, 2, acquisition_modes());
+    add_scalar("TriggerSelectorRegister", kTriggerSelector, 0, RegisterAccess::ReadWrite,
+               "TriggerSelector", FeatureKind::Enumeration, 0, 0, {{"FrameStart", 0}});
     add_scalar("TriggerModeRegister", kTriggerMode, 0, RegisterAccess::ReadWrite,
                "TriggerMode", FeatureKind::Enumeration, 0, 1, on_off());
     add_scalar("TriggerSourceRegister", kTriggerSource, 1, RegisterAccess::ReadWrite,
@@ -138,12 +229,10 @@ RegisterMap::RegisterMap(CameraConfig config) : config_(std::move(config)) {
                RegisterAccess::ReadWrite, "GevSCPD", FeatureKind::Integer, 0, 0xffffffff);
     add_scalar("GevStreamChannel0IPAddressRegister", kStreamIp, 0,
                RegisterAccess::ReadWrite, "GevSCDA", FeatureKind::Integer, 0, 0xffffffff);
-    features_.push_back({"TriggerSelector", "Trigger Selector", "AcquisitionControl", {},
-                         FeatureKind::Enumeration, kTriggerMode, 4, RegisterAccess::ReadWrite,
-                         0, 1, 1, 0, 0, {{"AcquisitionStart", 0}, {"FrameStart", 1}}});
-    add_scalar("AcquisitionFramePeriodRegister", kFramePeriod, 1000000 / config_.frameRate,
+    // 帧率特性按 fps 整数暴露（旧实现存周期微秒且写入不生效），写入直接驱动 GVSP 发送周期。
+    add_scalar("AcquisitionFrameRateRegister", kFramePeriod, config_.frameRate,
                RegisterAccess::ReadWrite, "AcquisitionFrameRate", FeatureKind::Integer,
-               1, 1000000);
+               1, 240);
 }
 
 RegisterMap::Cell* RegisterMap::find(std::uint32_t address) {
@@ -233,8 +322,13 @@ bool RegisterMap::write_u32(std::uint32_t address, std::uint32_t value) {
     if (address == kAcquisitionCommand) {
         if (value > 1) return false;
         acquisitionRunning_ = value == 1;
+    } else if (address == kUserSetSave || address == kUserSetLoad) {
+        if (!usersetHandler_) return false;
+        std::string handlerError;
+        return usersetHandler_(address == kUserSetSave, handlerError);
     } else if (address == kTriggerSoftware) {
-        return false;
+        // 软触发是命令寄存器：接受写入并递增触发计数，由流发送器按次出图。
+        triggerGeneration_.fetch_add(1);
     } else if (address == kTimestampControl) {
         if (value > 2) return false;
         auto* high = find(kTimestampHigh);
@@ -242,17 +336,55 @@ bool RegisterMap::write_u32(std::uint32_t address, std::uint32_t value) {
         const auto ticks = static_cast<std::uint64_t>(generation_) * 100000;
         high->value = static_cast<std::uint32_t>(ticks >> 32);
         low->value = static_cast<std::uint32_t>(ticks);
+    } else if (address == kPacketSize) {
+        // GenTL 在协商时会带高位标志写包大小；寄存器只保留实际大小（低 30 位），内部发送再限幅。
+        const auto actual = value & 0x3fffffffu;
+        cell->value = actual;
+        config_.packetSize = std::clamp(actual, 576u, 9000u);
+    } else if (address == kPacketDelay) {
+        cell->value = value;
+        config_.packetDelay = value;
     } else {
         auto feature = std::find_if(features_.begin(), features_.end(), [address](const auto& item) {
             return item.address == address;
         });
-        if (feature != features_.end() && (value < feature->minimum || value > feature->maximum)) return false;
+        // Offset 的上限随当前 RoI 变化，由下面的几何检查负责，静态 Max 只用于 XML 展示。
+        const bool dynamicOffset = address == addresses::kOffsetX || address == addresses::kOffsetY;
+        if (!dynamicOffset && feature != features_.end() && (value < feature->minimum || value > feature->maximum)) return false;
+        // 几何约束：RoI 必须落在传感器范围内（真实相机的 Width/Height/Offset 联动）。
+        if (address == kWidth) {
+            const auto offsetX = read_u32(addresses::kOffsetX).value_or(0);
+            if (value == 0 || offsetX > sensorWidth_ || value > sensorWidth_ - offsetX) return false;
+            config_.width = value;
+        }
+        if (address == kHeight) {
+            const auto offsetY = read_u32(addresses::kOffsetY).value_or(0);
+            if (value == 0 || offsetY > sensorHeight_ || value > sensorHeight_ - offsetY) return false;
+            config_.height = value;
+        }
+        if (address == addresses::kOffsetX) {
+            // 用减法判定，避免 value + width 的 uint32 回绕把越界写放进来。
+            if (config_.width > sensorWidth_ || value > sensorWidth_ - config_.width) return false;
+        }
+        if (address == addresses::kOffsetY) {
+            if (config_.height > sensorHeight_ || value > sensorHeight_ - config_.height) return false;
+        }
         cell->value = value;
-        if (address == kWidth) config_.width = value;
-        if (address == kHeight) config_.height = value;
+        if (address == kPixelFormat) {
+            const auto format = static_cast<PixelFormat>(value);
+            if (format == PixelFormat::Mono8 || format == PixelFormat::RGB8 || is_bayer(format)) {
+                config_.pixelFormat = format;
+            }
+        }
+        if (address == kWidth || address == kHeight || address == kPixelFormat) {
+            if (auto* payload = find(kPayloadSize)) {
+                payload->value = config_.width * config_.height *
+                                 (config_.pixelFormat == PixelFormat::RGB8 ? 3u : 1u);
+            }
+        }
         if (address == kHeartbeat) config_.heartbeatTimeoutMs = value;
-        if (address == kPacketSize) config_.packetSize = value;
-        if (address == kPacketDelay) config_.packetDelay = value;
+        // 帧率特性写入后要同步到发送周期，否则客户端改了没反应。
+        if (address == kFramePeriod) config_.frameRate = value;
         if (address == kStreamPort) config_.gvspPort = static_cast<std::uint16_t>(value);
     }
     ++generation_;
@@ -276,4 +408,92 @@ void RegisterMap::set_stream_port(std::uint16_t port) noexcept {
     if (auto* cell = find(kStreamPort)) cell->value = port;
 }
 
+void RegisterMap::set_userset_handler(UserSetHandler handler) { usersetHandler_ = std::move(handler); }
+
+bool RegisterMap::save_userset(std::string& error) {
+    if (!usersetHandler_) {
+        error = "user set handler is not configured";
+        return false;
+    }
+    return usersetHandler_(true, error);
+}
+
+namespace {
+// 用户参数集覆盖所有可写特性；命令寄存器与会话级参数（CCP/流目的）不持久化。
+bool is_persistable(const FeatureSpec& feature) {
+    if (feature.kind == FeatureKind::Command) return false;
+    if (feature.access != RegisterAccess::ReadWrite || feature.length != 4) return false;
+    return feature.address != addresses::kControlChannelPrivilege &&
+           feature.address != addresses::kStreamPort &&
+           feature.address != addresses::kStreamDestination;
+}
+} // namespace
+
+std::string RegisterMap::capture_userset() const {
+    std::ostringstream out;
+    out << "{\"schemaVersion\":1";
+    for (const auto& feature : features_) {
+        if (!is_persistable(feature)) continue;
+        if (const auto value = read_u32(feature.address)) out << ",\"" << feature.name << "\":" << *value;
+    }
+    out << "}";
+    return out.str();
+}
+
+bool RegisterMap::restore_userset(std::string_view json, std::string& error) {
+    error.clear();
+    if (json.empty()) {
+        error = "user set content is empty";
+        return false;
+    }
+    struct PendingValue {
+        std::string name;
+        std::uint32_t address;
+        std::uint32_t value;
+    };
+    // 先整体解析：解析失败时一个寄存器都不改，避免半份参数集污染当前状态。
+    std::vector<PendingValue> pending;
+    for (const auto& feature : features_) {
+        if (!is_persistable(feature)) continue;
+        const auto key = std::string("\"") + feature.name + "\"";
+        const auto keyPosition = json.find(key);
+        if (keyPosition == std::string_view::npos) continue;
+        const auto colon = json.find(':', keyPosition + key.size());
+        if (colon == std::string_view::npos) {
+            error = std::string("user set is missing value for ") + feature.name;
+            return false;
+        }
+        std::size_t begin = colon + 1;
+        while (begin < json.size() && (json[begin] == ' ' || json[begin] == '\t')) ++begin;
+        std::uint64_t parsed = 0;
+        std::size_t digits = 0;
+        while (begin + digits < json.size() && json[begin + digits] >= '0' && json[begin + digits] <= '9') {
+            parsed = parsed * 10 + static_cast<std::uint64_t>(json[begin + digits] - '0');
+            ++digits;
+        }
+        if (digits == 0 || parsed > 0xffffffffull) {
+            error = std::string("user set has an invalid value for ") + feature.name;
+            return false;
+        }
+        pending.push_back({feature.name, feature.address, static_cast<std::uint32_t>(parsed)});
+    }
+    if (pending.empty()) {
+        error = "user set contains no known features";
+        return false;
+    }
+    // 先归零偏移再写几何与其它特性，最后写偏移：偏移与 RoI 联动，顺序反了会被几何检查拒绝。
+    (void)write_u32(addresses::kOffsetX, 0);
+    (void)write_u32(addresses::kOffsetY, 0);
+    for (int pass = 0; pass < 2; ++pass) {
+        for (const auto& entry : pending) {
+            const bool isOffset = entry.address == addresses::kOffsetX || entry.address == addresses::kOffsetY;
+            if (isOffset != (pass == 1)) continue;
+            if (!write_u32(entry.address, entry.value)) {
+                error = "user set value rejected for " + entry.name;
+                return false;
+            }
+        }
+    }
+    return true;
+}
 } // namespace camera::core

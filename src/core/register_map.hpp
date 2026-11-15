@@ -2,7 +2,9 @@
 
 #include "core/camera_model.hpp"
 
+#include <atomic>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -57,6 +59,15 @@ public:
     [[nodiscard]] bool write_u32(std::uint32_t address, std::uint32_t value);
     [[nodiscard]] bool write_bytes(std::uint32_t address, std::span<const std::byte> bytes);
     [[nodiscard]] std::uint64_t generation() const noexcept { return generation_; }
+    // 软件触发计数：每次写 TriggerSoftware 递增，供流发送器按触发取帧。
+    [[nodiscard]] std::uint32_t trigger_generation() const noexcept { return triggerGeneration_.load(); }
+
+    // 用户参数集：capture 输出可持久化的参数快照，restore 应用之；save/load 命令通过 handler 落盘。
+    using UserSetHandler = std::function<bool(bool save, std::string& error)>;
+    void set_userset_handler(UserSetHandler handler);
+    [[nodiscard]] std::string capture_userset() const;
+    bool save_userset(std::string& error);
+    bool restore_userset(std::string_view json, std::string& error);
     [[nodiscard]] bool acquisition_running() const noexcept { return acquisitionRunning_; }
     [[nodiscard]] bool loopback_warning() const noexcept { return config_.ip.is_loopback(); }
     void set_stream_port(std::uint16_t port) noexcept;
@@ -69,10 +80,14 @@ private:
     };
 
     CameraConfig config_;
+    std::uint32_t sensorWidth_{};
+    std::uint32_t sensorHeight_{};
     std::vector<FeatureSpec> features_;
     std::vector<RegisterSpec> registers_;
     std::vector<Cell> cells_;
     std::uint64_t generation_{};
+std::atomic<std::uint32_t> triggerGeneration_{};
+    UserSetHandler usersetHandler_;
     bool acquisitionRunning_{};
 
     [[nodiscard]] Cell* find(std::uint32_t address);

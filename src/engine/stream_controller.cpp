@@ -1,110 +1,40 @@
 #include "engine/stream_controller.hpp"
 
+#include "engine/pattern_generator.hpp"
+
+#include "core/register_addresses.hpp"
 #include "infra/logging.hpp"
+#include "infra/win32/image_decoder.hpp"
 #include "protocol/gvsp_codec.hpp"
 #include "protocol/ipv4_udp_packet.hpp"
 
 #include <algorithm>
 #include <chrono>
-#include <cctype>
 #include <cstddef>
 #include <filesystem>
-#include <thread>
 #include <string_view>
-
-#include <fstream>
-#include <limits>
+#include <thread>
 
 namespace camera::engine {
 using camera::infra::Logging;
+
 namespace {
 constexpr std::uint16_t kCameraGvspPort = 3957;
-constexpr std::uint32_t kStreamIpAddress = 0xd18;
-constexpr std::uint32_t kStreamPortAddress = 0xd00;
-constexpr std::uint32_t kPacketSizeAddress = 0xd04;
-constexpr std::uint32_t kPacketDelayAddress = 0xd08;
+constexpr std::uint32_t kStreamIpAddress = core::addresses::kStreamDestination;
+constexpr std::uint32_t kStreamPortAddress = core::addresses::kStreamPort;
+constexpr std::uint32_t kPacketSizeAddress = core::addresses::kStreamPacketSize;
+constexpr std::uint32_t kPacketDelayAddress = core::addresses::kStreamPacketDelay;
+constexpr std::uint32_t kAcquisitionModeAddress = core::addresses::kAcquisitionMode;
+constexpr std::uint32_t kTriggerModeAddress = core::addresses::kTriggerMode;
+constexpr std::uint32_t kTestPatternAddress = core::addresses::kTestPattern;
+constexpr std::uint32_t kTestPatternColorAddress = core::addresses::kTestPatternColor;
+constexpr std::uint64_t kFrameMemoryLimit = 128ull * 1024 * 1024;
+constexpr std::uint64_t kCacheMemoryLimit = 512ull * 1024 * 1024;
 
 std::string ipv4_from_value(std::uint32_t value) {
-    core::Ipv4Address ip{static_cast<std::uint8_t>(value >> 24), static_cast<std::uint8_t>(value >> 16),
-                         static_cast<std::uint8_t>(value >> 8), static_cast<std::uint8_t>(value)};
+    const core::Ipv4Address ip{static_cast<std::uint8_t>(value >> 24), static_cast<std::uint8_t>(value >> 16),
+                               static_cast<std::uint8_t>(value >> 8), static_cast<std::uint8_t>(value)};
     return ip.to_string();
-}
-
-std::uint16_t read_le16(const unsigned char* bytes) {
-    return static_cast<std::uint16_t>(bytes[0] | (static_cast<std::uint16_t>(bytes[1]) << 8));
-}
-
-std::uint32_t read_le32(const unsigned char* bytes) {
-    return static_cast<std::uint32_t>(bytes[0]) |
-        (static_cast<std::uint32_t>(bytes[1]) << 8) |
-        (static_cast<std::uint32_t>(bytes[2]) << 16) |
-        (static_cast<std::uint32_t>(bytes[3]) << 24);
-}
-
-bool load_bitmap(const std::string& path, std::uint32_t width, std::uint32_t height,
-                 core::PixelFormat format, std::vector<std::byte>& output, std::string& error) {
-    if (format != core::PixelFormat::Mono8 && format != core::PixelFormat::RGB8) {
-        error = "unsupported output pixel format";
-        return false;
-    }
-    std::ifstream file(path, std::ios::binary);
-    if (!file) { error = "image file could not be opened"; return false; }
-    unsigned char header[54]{};
-    file.read(reinterpret_cast<char*>(header), sizeof(header));
-    if (file.gcount() != sizeof(header) || header[0] != 'B' || header[1] != 'M' ||
-        read_le32(header + 14) < 40 || read_le16(header + 26) != 1) {
-        error = "only uncompressed Windows BMP images are supported";
-        return false;
-    }
-    const auto dataOffset = read_le32(header + 10);
-    const auto widthBits = read_le32(header + 18);
-    const auto heightBits = read_le32(header + 22);
-    if (widthBits > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()) ||
-        heightBits == 0x80000000u) {
-        error = "BMP dimensions are not representable";
-        output.clear();
-        return false;
-    }
-    const auto sourceWidth = static_cast<std::int32_t>(widthBits);
-    const auto signedHeight = static_cast<std::int32_t>(heightBits);
-    const auto bitsPerPixel = read_le16(header + 28);
-    if (sourceWidth <= 0 || signedHeight == 0 || bitsPerPixel != 24 || read_le32(header + 30) != 0) {
-        error = "BMP must be 24-bit uncompressed";
-        return false;
-    }
-    const auto sourceHeight = static_cast<std::uint32_t>(signedHeight < 0 ? -static_cast<std::int64_t>(signedHeight) : signedHeight);
-    const auto sourceStride = (static_cast<std::uint64_t>(sourceWidth) * 3 + 3) & ~std::uint64_t{3};
-    const auto outputChannels = format == core::PixelFormat::RGB8 ? 3u : 1u;
-    const auto outputSize = static_cast<std::uint64_t>(width) * height * outputChannels;
-    if (sourceStride * sourceHeight > 128ull * 1024 * 1024 || outputSize > 128ull * 1024 * 1024 || dataOffset > 16 * 1024 * 1024) {
-        error = "BMP dimensions exceed supported limits";
-        return false;
-    }
-    std::vector<unsigned char> source(static_cast<std::size_t>(sourceStride * sourceHeight));
-    file.seekg(dataOffset, std::ios::beg);
-    file.read(reinterpret_cast<char*>(source.data()), static_cast<std::streamsize>(source.size()));
-    if (!file) { error = "BMP pixel data is truncated"; output.clear(); return false; }
-    output.resize(static_cast<std::size_t>(outputSize));
-    for (std::uint32_t y = 0; y < height; ++y) {
-        const auto sourceY = static_cast<std::uint32_t>((static_cast<std::uint64_t>(y) * sourceHeight) / height);
-        const auto bitmapY = signedHeight > 0 ? sourceHeight - 1 - sourceY : sourceY;
-        for (std::uint32_t x = 0; x < width; ++x) {
-            const auto sourceX = static_cast<std::uint32_t>((static_cast<std::uint64_t>(x) * sourceWidth) / width);
-            const auto sourceOffset = static_cast<std::size_t>(bitmapY) * sourceStride + static_cast<std::size_t>(sourceX) * 3;
-            const auto target = (static_cast<std::size_t>(y) * width + x) * outputChannels;
-            const auto blue = source[sourceOffset];
-            const auto green = source[sourceOffset + 1];
-            const auto red = source[sourceOffset + 2];
-            if (format == core::PixelFormat::RGB8) {
-                output[target] = static_cast<std::byte>(red);
-                output[target + 1] = static_cast<std::byte>(green);
-                output[target + 2] = static_cast<std::byte>(blue);
-            } else {
-                output[target] = static_cast<std::byte>((77u * red + 150u * green + 29u * blue) >> 8);
-            }
-        }
-    }
-    return true;
 }
 
 void log_stream(const char* level, const std::string& source, const std::string& message) {
@@ -113,13 +43,34 @@ void log_stream(const char* level, const std::string& source, const std::string&
     Logging::write(parsedLevel, "StreamController", source, message);
 }
 
-bool is_bmp(const std::filesystem::path& path) {
+bool is_image(const std::filesystem::path& path) {
     auto extension = path.extension().string();
     std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char character) {
         return static_cast<char>(std::tolower(character));
     });
-    return extension == ".bmp";
+    return extension == ".bmp" || extension == ".png" || extension == ".jpg" || extension == ".jpeg";
 }
+
+std::uint32_t bytes_per_pixel(core::PixelFormat format) {
+    return format == core::PixelFormat::RGB8 ? 3u : 1u;
+}
+
+// 统一解码入口：BMP/PNG/JPG 走 WIC，再校验尺寸与传感器一致。
+bool load_image(const std::filesystem::path& path, std::uint32_t width, std::uint32_t height, core::PixelFormat format,
+                std::vector<std::byte>& output, std::string& error) {
+    if (!infra::win32::decode_image(path, format, output, error)) return false;
+    if (output.size() != static_cast<std::size_t>(width) * height * bytes_per_pixel(format)) {
+        error = "image dimensions do not match the sensor size";
+        output.clear();
+        return false;
+    }
+    return true;
+}
+
+bool is_builtin_source(const std::string& source) {
+    return source == "builtin" || source == "builtin-gradient-grid";
+}
+
 } // namespace
 
 StreamController::StreamController(core::RegisterMap& registers, infra::win32::WintunPeer& peer)
@@ -138,7 +89,12 @@ bool StreamController::start(std::string& error) {
     }
     image_.clear();
     imageFiles_.clear();
+    cachedFrames_.clear();
+    cachedIndex_ = 0;
     imageIndex_ = 0;
+    patternKey_.clear();
+    patternActive_ = false;
+
     const auto destination = registers_.read_u32(kStreamIpAddress).value_or(0);
     const auto port = registers_.read_u32(kStreamPortAddress).value_or(0);
     if (destination == 0 || port == 0 || !peer_.is_running()) {
@@ -151,52 +107,90 @@ bool StreamController::start(std::string& error) {
         error = "acquisition is not enabled";
         return false;
     }
-    const auto expectedSize = static_cast<std::uint64_t>(config.width) * config.height *
-        (config.pixelFormat == core::PixelFormat::RGB8 ? 3u : 1u);
-    if (expectedSize == 0 || expectedSize > 128ull * 1024 * 1024) {
+    const auto sensorWidth = registers_.read_u32(core::addresses::kSensorWidth).value_or(config.width);
+    const auto sensorHeight = registers_.read_u32(core::addresses::kSensorHeight).value_or(config.height);
+    const auto expectedSize = static_cast<std::uint64_t>(config.width) * config.height * bytes_per_pixel(config.pixelFormat);
+    if (expectedSize == 0 || expectedSize > kFrameMemoryLimit) {
         error = "configured image dimensions exceed supported frame memory limit";
         return false;
     }
-    if (config.imagePath.empty()) {
+
+    if (is_builtin_source(config.imageSource)) {
+        const auto pattern = config.imageSource == "builtin-gradient-grid" ? std::string{"gradient"} : config.builtinPattern;
+        if (!generate_pattern(sensorWidth, sensorHeight, pattern, config.builtinColor, config.pixelFormat,
+                              image_, error)) {
+            log_stream("ERROR", "builtin-image", "camera=" + config.id + " width=" + std::to_string(sensorWidth) +
+                " height=" + std::to_string(sensorHeight) + " pattern=" + pattern +
+                " format=" + std::to_string(static_cast<std::uint32_t>(config.pixelFormat)) + " " + error);
+            return false;
+        }
+    } else if (config.imagePath.empty()) {
         error = "a fixed image source is required before acquisition";
         log_stream("ERROR", "image-load", "camera=" + config.id + " " + error);
         return false;
-    }
-    const std::filesystem::path imagePath(config.imagePath);
-    try {
-        std::error_code sourceError;
-        const bool isDirectory = std::filesystem::is_directory(imagePath, sourceError);
-        if (sourceError) {
-            error = "image source status could not be read";
+    } else {
+        // 路径来自 JSON（UTF-8），必须按 UTF-8 构造，否则中文路径会被当成 ANSI 而判定不存在。
+        const std::filesystem::path imagePath = core::path_from_utf8(config.imagePath);
+        try {
+            std::error_code sourceError;
+            const bool isDirectory = std::filesystem::is_directory(imagePath, sourceError);
+            if (sourceError) {
+                error = "image source status could not be read";
                 return false;
-        }
-        if (isDirectory) {
-            std::error_code directoryError;
-            std::filesystem::directory_iterator iterator(imagePath, directoryError);
-            const std::filesystem::directory_iterator end;
-            while (!directoryError && iterator != end) {
-                const auto candidate = iterator->path();
-                std::error_code candidateError;
-                if (iterator->is_regular_file(candidateError) && !candidateError && is_bmp(candidate)) imageFiles_.push_back(candidate);
-                iterator.increment(directoryError);
             }
-            std::sort(imageFiles_.begin(), imageFiles_.end());
-            if (directoryError || imageFiles_.empty()) {
-                error = directoryError ? "image directory could not be scanned" : "image directory contains no BMP files";
-                log_stream("ERROR", "image-load", "camera=" + config.id + " path=" + config.imagePath + " " + error);
+            if (isDirectory) {
+                std::error_code directoryError;
+                std::filesystem::directory_iterator iterator(imagePath, directoryError);
+                const std::filesystem::directory_iterator end;
+                while (!directoryError && iterator != end) {
+                    const auto candidate = iterator->path();
+                    std::error_code candidateError;
+                    if (iterator->is_regular_file(candidateError) && !candidateError && is_image(candidate)) {
+                        imageFiles_.push_back(candidate);
+                    }
+                    iterator.increment(directoryError);
+                }
+                std::sort(imageFiles_.begin(), imageFiles_.end());
+                if (directoryError || imageFiles_.empty()) {
+                    error = directoryError ? "image directory could not be scanned" : "image directory contains no images";
+                    log_stream("ERROR", "image-load", "camera=" + config.id + " path=" + config.imagePath + " " + error);
+                    return false;
+                }
+                if (config.imageCache) {
+                    // 缓存在启动时把目录图像全部解码进内存，后续发送不再读盘。
+                    std::uint64_t cachedBytes = 0;
+                    for (const auto& path : imageFiles_) {
+                        std::vector<std::byte> frame;
+                        if (!load_image(path, sensorWidth, sensorHeight, config.pixelFormat, frame, error)) {
+                            log_stream("WARN", "image-skip", "camera=" + config.id + " path=" + path.string() + " " + error);
+                            continue;
+                        }
+                        cachedBytes += frame.size();
+                        if (cachedBytes > kCacheMemoryLimit) {
+                            error = "image cache exceeds 512MB limit";
+                            log_stream("ERROR", "image-cache", "camera=" + config.id + " " + error);
+                            return false;
+                        }
+                        cachedFrames_.push_back(std::move(frame));
+                    }
+                    if (cachedFrames_.empty()) {
+                        error = "image directory contains no decodable images";
                         return false;
+                    }
+                    image_ = cachedFrames_.front();
+                }
+            } else if (!load_image(core::path_from_utf8(config.imagePath), sensorWidth, sensorHeight, config.pixelFormat, image_, error)) {
+                log_stream("ERROR", "image-load", "camera=" + config.id + " path=" + config.imagePath + " " + error);
+                image_.clear();
+                return false;
             }
-        } else if (!load_bitmap(config.imagePath, config.width, config.height, config.pixelFormat, image_, error)) {
+        } catch (const std::exception& exception) {
+            error = "image source scan failed: " + std::string(exception.what());
             log_stream("ERROR", "image-load", "camera=" + config.id + " path=" + config.imagePath + " " + error);
             image_.clear();
-                return false;
+            imageFiles_.clear();
+            return false;
         }
-    } catch (const std::exception& exception) {
-        error = "image source scan failed: " + std::string(exception.what());
-        log_stream("ERROR", "image-load", "camera=" + config.id + " path=" + config.imagePath + " " + error);
-        image_.clear();
-        imageFiles_.clear();
-        return false;
     }
     if (!imageFiles_.empty() && imageIndex_ >= imageFiles_.size()) {
         error = "image sequence index is invalid";
@@ -206,7 +200,8 @@ bool StreamController::start(std::string& error) {
     dropped_ = 0;
     running_ = true;
     thread_ = std::thread([this] { loop(); });
-    log_stream("INFO", "start", "camera=" + registers_.config().id + " destination=" + ipv4_from_value(destination) + ":" + std::to_string(port));
+    log_stream("INFO", "start", "camera=" + registers_.config().id + " destination=" + ipv4_from_value(destination) +
+        ":" + std::to_string(port));
     return true;
 }
 
@@ -220,16 +215,41 @@ void StreamController::stop() noexcept {
 bool StreamController::load_next_image(std::string& error) {
     if (imageFiles_.empty()) return true;
     const auto& config = registers_.config();
+    const auto sensorWidth = registers_.read_u32(core::addresses::kSensorWidth).value_or(config.width);
+    const auto sensorHeight = registers_.read_u32(core::addresses::kSensorHeight).value_or(config.height);
     const auto initialIndex = imageIndex_;
     do {
         const auto& path = imageFiles_[imageIndex_];
         imageIndex_ = (imageIndex_ + 1) % imageFiles_.size();
-        if (load_bitmap(path.string(), config.width, config.height, config.pixelFormat, image_, error)) return true;
+        if (load_image(path, sensorWidth, sensorHeight, config.pixelFormat, image_, error)) return true;
         log_stream("WARN", "image-skip", "camera=" + config.id + " path=" + path.string() + " " + error);
     } while (imageIndex_ != initialIndex);
-    error = "no readable BMP remains in image directory";
+    error = "no readable image remains in image directory";
     image_.clear();
     return false;
+}
+
+bool StreamController::load_source_frame(std::string& error) {
+    // 图案缓存只对 TestPattern 生效；回到档案图像源后必须失效，否则再切回同一图案不会重画。
+    patternKey_.clear();
+    const auto& config = registers_.config();
+    const auto sensorWidth = registers_.read_u32(core::addresses::kSensorWidth).value_or(config.width);
+    const auto sensorHeight = registers_.read_u32(core::addresses::kSensorHeight).value_or(config.height);
+    if (is_builtin_source(config.imageSource)) {
+        const auto pattern = config.imageSource == "builtin-gradient-grid" ? std::string{"gradient"} : config.builtinPattern;
+        return generate_pattern(sensorWidth, sensorHeight, pattern, config.builtinColor, config.pixelFormat, image_, error);
+    }
+    if (!cachedFrames_.empty()) {
+        image_ = cachedFrames_.front();
+        return true;
+    }
+    if (!imageFiles_.empty()) return load_next_image(error);
+    if (config.imagePath.empty()) {
+        error = "a fixed image source is required before acquisition";
+        return false;
+    }
+    return load_image(core::path_from_utf8(config.imagePath), sensorWidth, sensorHeight, config.pixelFormat, image_,
+                      error);
 }
 
 core::RuntimeStatus StreamController::status() const {
@@ -242,88 +262,188 @@ core::RuntimeStatus StreamController::status() const {
 
 void StreamController::loop() {
     try {
-    std::uint16_t blockId = 1;
-    while (running_) {
-        auto frame = pool_.acquire();
-        if (!frame) {
-            ++dropped_;
-            log_stream("WARN", "drop", "camera=" + registers_.config().id + " reason=frame-pool-exhausted");
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-            continue;
-        }
-        const auto& config = registers_.config();
-        std::string imageError;
-        if (!load_next_image(imageError)) {
-            log_stream("ERROR", "image-load", "camera=" + config.id + " path=" + config.imagePath + " " + imageError);
-            pool_.release(frame);
-            running_ = false;
-            break;
-        }
-        const std::uint32_t bytesPerPixel = config.pixelFormat == core::PixelFormat::RGB8 ? 3u : 1u;
-        const auto totalBytes64 = static_cast<std::uint64_t>(config.width) * config.height * bytesPerPixel;
-        if (totalBytes64 == 0 || totalBytes64 > 128ull * 1024 * 1024) {
-            log_stream("ERROR", "frame", "camera=" + config.id + " invalid-size=" + std::to_string(totalBytes64));
-            running_ = false;
-            break;
-        }
-        const auto totalBytes = static_cast<std::size_t>(totalBytes64);
-        frame->bytes = image_;
-        if (frame->bytes.size() != totalBytes) {
-            log_stream("ERROR", "frame", "camera=" + config.id + " preloaded image size does not match register geometry");
-            running_ = false;
-            break;
-        }
+        std::uint16_t blockId = 1;
+        std::uint32_t lastTrigger = registers_.trigger_generation();
+        while (running_) {
+            const auto& config = registers_.config();
+            const auto acquisitionMode = registers_.read_u32(kAcquisitionModeAddress).value_or(0);
+            const bool triggerEnabled = registers_.read_u32(kTriggerModeAddress).value_or(0) == 1;
+            // 触发模式：只在收到一次软触发后发送一帧。
+            if (triggerEnabled) {
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
+                while (running_ && registers_.trigger_generation() == lastTrigger &&
+                       std::chrono::steady_clock::now() < deadline) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                if (!running_) break;
+                if (registers_.trigger_generation() == lastTrigger) continue;
+                lastTrigger = registers_.trigger_generation();
+            }
 
-        const auto destinationAddress = registers_.read_u32(kStreamIpAddress).value_or(0);
-        const auto destination = ipv4_from_value(destinationAddress);
-        const auto port = static_cast<std::uint16_t>(registers_.read_u32(kStreamPortAddress).value_or(0));
-        const auto configuredPacketSize = registers_.read_u32(kPacketSizeAddress).value_or(1400);
-        const auto packetDelay = registers_.read_u32(kPacketDelayAddress).value_or(0);
-        const auto payloadCapacity = configuredPacketSize > 36 ? configuredPacketSize - 36 : 0;
-        if (payloadCapacity == 0) {
-            ++dropped_;
-            log_stream("ERROR", "packet-size", "camera=" + config.id + " configured GVSP packet size is smaller than protocol headers");
-            pool_.release(frame);
-            running_ = false;
-            break;
-        }
-        const protocol::GvspFrameInfo info{0, blockId, config.width, config.height, config.pixelFormat};
-        bool sentAll = true;
-        std::string error;
-        const auto send_gvsp = [&](const std::vector<std::byte>& payload) {
-            const protocol::Ipv4UdpDatagram datagram{config.ip.host_value(), destinationAddress, kCameraGvspPort, port, payload};
-            const auto ipPacket = protocol::Ipv4UdpPacketCodec::encode(datagram);
-            return !ipPacket.empty() && peer_.send(ipPacket, error);
-        };
-        auto packet = protocol::GvspCodec::leader(info);
-        if (!send_gvsp(packet)) sentAll = false;
-        std::uint32_t packetId = 1;
-        for (std::size_t offset = 0; sentAll && offset < totalBytes; offset += payloadCapacity, ++packetId) {
-            if (!running_) { sentAll = false; break; }
-            const auto count = std::min<std::size_t>(payloadCapacity, totalBytes - offset);
-            packet = protocol::GvspCodec::payload(0, blockId, packetId,
-                std::span<const std::byte>(frame->bytes.data() + offset, count), offset + count == totalBytes);
-            if (!send_gvsp(packet)) {
-                sentAll = false;
+            // TestPattern 非 Off 时按运行时特性生成图案，优先级高于档案图像源。
+            const auto testPattern = registers_.read_u32(kTestPatternAddress).value_or(0);
+            if (testPattern != 0) {
+                const auto patternName = testPattern == 1 ? std::string{"gradient"}
+                    : testPattern == 2 ? std::string{"checkerboard"} : std::string{"colorbars"};
+                const bool patternColor = registers_.read_u32(kTestPatternColorAddress).value_or(0) != 0;
+                const auto patternWidth = registers_.read_u32(core::addresses::kSensorWidth).value_or(config.width);
+                const auto patternHeight = registers_.read_u32(core::addresses::kSensorHeight).value_or(config.height);
+                const auto key = patternName + "|" + std::to_string(patternColor ? 1 : 0) + "|" +
+                    std::to_string(static_cast<std::uint32_t>(config.pixelFormat)) + "|" +
+                    std::to_string(patternWidth) + "x" + std::to_string(patternHeight);
+                // 图案只随图案/彩色/像素格式/几何变化重生成，整幅大图时避免每帧重算。
+                if (key != patternKey_ || image_.empty()) {
+                    std::string patternError;
+                    if (!generate_pattern(patternWidth, patternHeight, patternName, patternColor, config.pixelFormat,
+                                          image_, patternError)) {
+                        log_stream("ERROR", "test-pattern", "camera=" + config.id + " pattern=" + patternName +
+                            " format=" + std::to_string(static_cast<std::uint32_t>(config.pixelFormat)) + " " + patternError);
+                        running_ = false;
+                        break;
+                    }
+                    patternKey_ = key;
+                }
+                patternActive_ = true;
+            } else if (patternActive_) {
+                // 从图案切回 Off：重建档案图像源，否则会一直发上一个图案。
+                patternActive_ = false;
+                std::string restoreError;
+                if (!load_source_frame(restoreError)) {
+                    log_stream("ERROR", "image-load", "camera=" + config.id + " path=" + config.imagePath + " " + restoreError);
+                    running_ = false;
+                    break;
+                }
+            } else if (!cachedFrames_.empty()) {
+                image_ = cachedFrames_[cachedIndex_ % cachedFrames_.size()];
+                ++cachedIndex_;
+            } else if (!config.imageCache && !config.imagePath.empty()) {
+                std::string loadError;
+                if (!load_source_frame(loadError)) {
+                    log_stream("ERROR", "image-load", "camera=" + config.id + " path=" + config.imagePath + " " + loadError);
+                    running_ = false;
+                    break;
+                }
+            }
+
+            auto frame = pool_.acquire();
+            if (!frame) {
+                ++dropped_;
+                log_stream("WARN", "drop", "camera=" + registers_.config().id + " reason=frame-pool-exhausted");
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                continue;
+            }
+
+            const std::uint32_t bytesPerPixel = bytes_per_pixel(config.pixelFormat);
+            const auto totalBytes64 = static_cast<std::uint64_t>(config.width) * config.height * bytesPerPixel;
+            const auto sensorWidthNow = registers_.read_u32(core::addresses::kSensorWidth).value_or(config.width);
+            const auto sensorHeightNow = registers_.read_u32(core::addresses::kSensorHeight).value_or(config.height);
+            const auto offsetX = registers_.read_u32(core::addresses::kOffsetX).value_or(0);
+            const auto offsetY = registers_.read_u32(core::addresses::kOffsetY).value_or(0);
+            if (totalBytes64 == 0 || totalBytes64 > kFrameMemoryLimit ||
+                config.width > sensorWidthNow || config.height > sensorHeightNow ||
+                offsetX > sensorWidthNow - config.width || offsetY > sensorHeightNow - config.height ||
+                image_.size() != static_cast<std::size_t>(sensorWidthNow) * sensorHeightNow * bytesPerPixel) {
+                log_stream("ERROR", "frame", "camera=" + config.id + " RoI 超出传感器或预载图像尺寸不匹配");
+                pool_.release(frame);
+                running_ = false;
                 break;
             }
-            if (packetDelay) std::this_thread::sleep_for(std::chrono::microseconds(packetDelay));
+            const auto totalBytes = static_cast<std::size_t>(totalBytes64);
+            frame->bytes.resize(totalBytes);
+            const auto rowBytes = static_cast<std::size_t>(config.width) * bytesPerPixel;
+            for (std::uint32_t row = 0; row < config.height; ++row) {
+                const auto sourceOffset = (static_cast<std::size_t>(row + offsetY) * sensorWidthNow + offsetX) * bytesPerPixel;
+                std::copy_n(image_.begin() + static_cast<std::ptrdiff_t>(sourceOffset), rowBytes,
+                            frame->bytes.begin() + static_cast<std::ptrdiff_t>(row * rowBytes));
+            }
+
+            const auto destinationAddress = registers_.read_u32(kStreamIpAddress).value_or(0);
+            const auto destination = ipv4_from_value(destinationAddress);
+            const auto port = static_cast<std::uint16_t>(registers_.read_u32(kStreamPortAddress).value_or(0));
+            const auto configuredPacketSize = std::clamp(registers_.read_u32(kPacketSizeAddress).value_or(1400), 576u, 9000u);
+            const auto packetDelay = registers_.read_u32(kPacketDelayAddress).value_or(0);
+            const auto payloadCapacity = configuredPacketSize > 36 ? configuredPacketSize - 36 : 0;
+            if (payloadCapacity == 0) {
+                ++dropped_;
+                log_stream("ERROR", "packet-size", "camera=" + config.id + " configured GVSP packet size is smaller than protocol headers");
+                pool_.release(frame);
+                running_ = false;
+                break;
+            }
+
+            const protocol::GvspFrameInfo info{0, blockId, config.width, config.height, config.pixelFormat};
+            bool sentAll = true;
+            std::string sendError;
+            const auto frameStart = std::chrono::steady_clock::now();
+            const auto send_gvsp = [&](const std::vector<std::byte>& payload) {
+                const protocol::Ipv4UdpDatagram datagram{config.ip.host_value(), destinationAddress, kCameraGvspPort, port, payload};
+                const auto ipPacket = protocol::Ipv4UdpPacketCodec::encode(datagram);
+                return !ipPacket.empty() && peer_.send(ipPacket, sendError);
+            };
+            auto packet = protocol::GvspCodec::leader(info);
+            if (blockId == 1 && Logging::level() <= spdlog::level::trace) {
+                Logging::write(spdlog::level::trace, "StreamController", "gvsp-leader",
+                               "camera=" + config.id + " width=" + std::to_string(config.width) +
+                               " height=" + std::to_string(config.height) + " hex=" + Logging::hex(packet, 64));
+            }
+            if (!send_gvsp(packet)) sentAll = false;
+            std::uint32_t packetId = 1;
+            for (std::size_t offset = 0; sentAll && offset < totalBytes; offset += payloadCapacity, ++packetId) {
+                if (!running_) {
+                    sentAll = false;
+                    break;
+                }
+                const auto count = std::min<std::size_t>(payloadCapacity, totalBytes - offset);
+                packet = protocol::GvspCodec::payload(0, blockId, packetId,
+                    std::span<const std::byte>(frame->bytes.data() + offset, count), offset + count == totalBytes);
+                if (!send_gvsp(packet)) {
+                    sentAll = false;
+                    break;
+                }
+                if (packetDelay) std::this_thread::sleep_for(std::chrono::microseconds(packetDelay));
+            }
+            if (sentAll) {
+                packet = protocol::GvspCodec::trailer(0, blockId, packetId, config.height);
+                sentAll = send_gvsp(packet);
+            }
+            if (sentAll) {
+                ++frames_;
+            } else {
+                ++dropped_;
+                if (!sendError.empty()) {
+                    log_stream("ERROR", "send", "camera=" + config.id + " destination=" + destination + ":" +
+                        std::to_string(port) + " " + sendError);
+                }
+            }
+
+            const auto protocolLevel = Logging::level();
+            const auto now = std::chrono::steady_clock::now();
+            if (sentAll && (protocolLevel <= spdlog::level::trace ||
+                            (protocolLevel <= spdlog::level::debug && now - lastProtocolLog_ >= std::chrono::seconds(1)))) {
+                Logging::write(protocolLevel <= spdlog::level::trace ? spdlog::level::trace : spdlog::level::debug,
+                               "StreamController", "gvsp-frame",
+                               "camera=" + config.id + " block=" + std::to_string(blockId) +
+                               " destination=" + destination + ":" + std::to_string(port) +
+                               " bytes=" + std::to_string(totalBytes) + " packets=" + std::to_string(packetId) +
+                               " packet-size=" + std::to_string(configuredPacketSize) +
+                               " payload-capacity=" + std::to_string(payloadCapacity) +
+                               " packet-delay-us=" + std::to_string(packetDelay) +
+                               " elapsed-ms=" + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   now - frameStart).count()));
+                lastProtocolLog_ = now;
+            }
+            pool_.release(frame);
+            ++blockId;
+            if (blockId == 0) blockId = 1;
+            // 单帧采集：非触发模式下发完一帧即停止；触发模式下保持待触发，等待下一次软触发。
+            if (acquisitionMode == 1 && !triggerEnabled) {
+                log_stream("INFO", "single-frame", "camera=" + config.id + " block=" + std::to_string(blockId - 1));
+                running_ = false;
+                break;
+            }
+            const auto frameRate = std::max<std::uint32_t>(1, config.frameRate);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1000 / frameRate));
         }
-        if (sentAll) {
-            packet = protocol::GvspCodec::trailer(0, blockId, packetId);
-            sentAll = send_gvsp(packet);
-        }
-        if (sentAll) ++frames_;
-        else {
-            ++dropped_;
-            if (!error.empty()) log_stream("ERROR", "send", "camera=" + config.id + " destination=" + destination + ":" + std::to_string(port) + " " + error);
-        }
-        pool_.release(frame);
-        ++blockId;
-        if (blockId == 0) blockId = 1;
-        const auto frameRate = std::max<std::uint32_t>(1, config.frameRate);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1000 / frameRate));
-    }
     } catch (const std::exception& exception) {
         log_stream("ERROR", "worker", "camera=" + registers_.config().id + " exception=" + exception.what());
         running_ = false;

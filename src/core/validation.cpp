@@ -25,15 +25,25 @@ ValidationResult validate(const CameraConfig& config) {
     if (config.heartbeatTimeoutMs < 500 || config.heartbeatTimeoutMs > 60000) {
         result.errors.emplace_back("心跳超时必须在 500 到 60000 毫秒之间");
     }
-    if (config.pixelFormat != PixelFormat::Mono8 && config.pixelFormat != PixelFormat::RGB8) {
-        result.errors.emplace_back("仅支持 Mono8 和 RGB8 像素格式");
+    const bool bayer = config.pixelFormat == PixelFormat::BayerGR8 || config.pixelFormat == PixelFormat::BayerRG8 ||
+        config.pixelFormat == PixelFormat::BayerGB8 || config.pixelFormat == PixelFormat::BayerBG8;
+    if (config.pixelFormat != PixelFormat::Mono8 && config.pixelFormat != PixelFormat::RGB8 && !bayer) {
+        result.errors.emplace_back("仅支持 Mono8、RGB8 与 Bayer 8 位像素格式");
     }
-    if (config.imagePath.empty()) {
+    const bool builtin = config.imageSource == "builtin" || config.imageSource == "builtin-gradient-grid";
+    if (!config.imageSource.empty() && !builtin && config.imageSource != "file") {
+        result.errors.emplace_back("不支持的图像来源：" + config.imageSource);
+    }
+    if (builtin && config.builtinPattern != "gradient" && config.builtinPattern != "checkerboard" &&
+        config.builtinPattern != "colorbars") {
+        result.errors.emplace_back("不支持的内置图案：" + config.builtinPattern);
+    }
+    if (!builtin && config.imagePath.empty()) {
         result.errors.emplace_back("必须配置固定图像源");
     }
 
-    if (!config.imagePath.empty() && !std::filesystem::is_regular_file(config.imagePath) &&
-        !std::filesystem::is_directory(config.imagePath)) {
+    if (config.imageSource.empty() && !config.imagePath.empty() && !std::filesystem::is_regular_file(path_from_utf8(config.imagePath)) &&
+        !std::filesystem::is_directory(path_from_utf8(config.imagePath))) {
         result.errors.emplace_back("图像源不存在或不是普通文件/目录");
     }
     if (config.ip.is_loopback()) result.warnings.emplace_back("loopback 地址可能被部分 GigE Vision 客户端过滤");

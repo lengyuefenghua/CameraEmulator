@@ -1,14 +1,26 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
+#include <string_view>
 #include <string>
 
 namespace camera::core {
 
 enum class PixelFormat : std::uint32_t {
     Mono8 = 17301505,
-    RGB8 = 35127316
+    RGB8 = 35127316,
+    BayerGR8 = 0x01080008,
+    BayerRG8 = 0x01080009,
+    BayerGB8 = 0x0108000A,
+    BayerBG8 = 0x0108000B
 };
+
+// GUI 以 UTF-8 保存路径；Windows 下必须显式按 UTF-8 构造 path，避免中文路径被按 ANSI 解释。
+inline std::filesystem::path path_from_utf8(std::string_view text) {
+    const auto* begin = reinterpret_cast<const char8_t*>(text.data());
+    return std::filesystem::path(std::u8string(begin, begin + text.size()));
+}
 
 struct Ipv4Address {
     std::uint8_t a{};
@@ -24,24 +36,34 @@ struct Ipv4Address {
 
 struct CameraConfig {
     std::string id{"cam1"};
-    std::string vendor{"CameraEmulator"};
+    std::string vendor{"INOVANCE"};
     std::string model{"VirtualGigE"};
     std::string serial{"CE000001"};
     std::string version{"1.0.0"};
-    std::string manufacturerInfo{"Standard GigE Vision simulator"};
+    std::string manufacturerInfo{"INOVANCE"};
     Ipv4Address ip{127, 0, 0, 2};
     Ipv4Address subnetMask{255, 0, 0, 0};
     Ipv4Address gateway{0, 0, 0, 0};
     std::uint16_t httpPort{8000};
     std::uint16_t gvspPort{3957};
     std::uint32_t width{640};
+    // 传感器物理尺寸；0 表示由图像源推导（BMP 头），否则作为 RoI 上限。
+    std::uint32_t sensorWidth{};
+    std::uint32_t sensorHeight{};
     std::uint32_t height{480};
     PixelFormat pixelFormat{PixelFormat::Mono8};
     std::uint32_t packetSize{1400};
     std::uint32_t packetDelay{0};
     std::uint32_t heartbeatTimeoutMs{3000};
     std::uint32_t frameRate{10};
+    // 图像源：builtin（内置图案）| file（本地图，缺省）；旧值 builtin-gradient-grid 继续兼容。
+    std::string imageSource;
     std::string imagePath;
+    // 内置图案：gradient | checkerboard | colorbars；builtinColor 决定是否彩色。
+    std::string builtinPattern{"gradient"};
+    bool builtinColor{false};
+    // 本地图是否在启动时一次性解码进内存（目录预载上限 512MB）。
+    bool imageCache{true};
 };
 
 enum class RuntimeState { Stopped, Initializing, Running, Error };

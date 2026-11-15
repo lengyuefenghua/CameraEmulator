@@ -68,6 +68,7 @@ bool SessionController::release(const std::string& peerIp) {
 bool SessionController::heartbeat(const std::string& peerIp) {
     if (!has_live_owner() || ownerIp_ != peerIp) return false;
     lastHeartbeat_ = std::chrono::steady_clock::now();
+    Logging::write(spdlog::level::trace, "SessionController", "heartbeat", "peer=" + peerIp);
     return true;
 }
 
@@ -88,10 +89,16 @@ bool SessionController::write_register(const std::string& peerIp, std::uint32_t 
     }
     if (!owns(peerIp)) {
         error = "register write without control privilege";
+        Logging::write(spdlog::level::warn, "SessionController", "write-rejected",
+                       "peer=" + peerIp + " address=" + std::to_string(address) + " value=" +
+                       std::to_string(value) + " reason=" + error);
         return false;
     }
     if (!registers_.write_u32(address, value)) {
         error = "register write rejected or address unsupported";
+        Logging::write(spdlog::level::warn, "SessionController", "write-rejected",
+                       "peer=" + peerIp + " address=" + std::to_string(address) + " value=" +
+                       std::to_string(value) + " reason=" + error);
         return false;
     }
     lastHeartbeat_ = std::chrono::steady_clock::now();

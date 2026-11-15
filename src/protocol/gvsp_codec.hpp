@@ -24,7 +24,7 @@ public:
                                                         std::uint32_t packetId, std::span<const std::byte> data,
                                                         bool last);
     [[nodiscard]] static std::vector<std::byte> trailer(std::uint16_t streamChannel, std::uint16_t blockId,
-                                                        std::uint32_t packetId);
+                                                        std::uint32_t packetId, std::uint32_t height = 0);
 };
 
 } // namespace camera::protocol

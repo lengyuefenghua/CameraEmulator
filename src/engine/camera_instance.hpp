@@ -9,6 +9,7 @@
 #include "infra/win32/wintun_peer.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <string>
 #include <thread>
 
@@ -38,7 +39,11 @@ private:
     infra::TunnelHttpServer xmlServer_;
     StreamController stream_;
     std::atomic<bool> running_{};
+    // 本地图像源启动时的整幅几何，用于抵消参数集里遗留的旧 Width/Height。
+    std::uint32_t imageWidth_ = 0;
+    std::uint32_t imageHeight_ = 0;
     std::thread receiveThread_;
+    std::chrono::steady_clock::time_point lastPacketDropLog_{};
     void receive_loop();
 };
 

@@ -1,5 +1,6 @@
 #include "engine/engine_facade.hpp"
 #include "infra/win32/udp_pktinfo_transport.hpp"
+#include "wintun_test_support.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -48,8 +49,12 @@ bool send_and_ack(camera::infra::win32::UdpPktinfoTransport& client, const std::
 
 TEST_CASE("GVCP AcquisitionStart begins a complete GVSP stream", "[GvcpAcquisition]") {
 #ifdef _WIN32
+    if (!camera::test::is_elevated()) SKIP("Wintun GVCP integration test requires an elevated Windows test process");
+    if (!camera::test::wintun_is_loadable()) SKIP("Wintun GVCP integration test requires a loadable wintun.dll beside the test executable");
     camera::core::CameraConfig config;
-    config.ip = {127, 0, 0, 2};
+    config.id = "gvcp-acquisition";
+    config.ip = {198, 18, 12, 2};
+    config.subnetMask = {255, 255, 255, 0};
     config.httpPort = 18012;
     config.gvspPort = 18013;
     config.frameRate = 30;
@@ -61,18 +66,21 @@ TEST_CASE("GVCP AcquisitionStart begins a complete GVSP stream", "[GvcpAcquisiti
     std::string error;
     REQUIRE(engine.create_camera(config, error));
     REQUIRE(engine.start(error));
+    const auto peer = engine.peer_status();
+    REQUIRE(peer.running);
+    const auto hostIp = peer.hostAddress.to_string();
+    const auto cameraIp = peer.cameraAddress.to_string();
 
     WSADATA winsock{};
     REQUIRE(WSAStartup(MAKEWORD(2, 2), &winsock) == 0);
     camera::infra::win32::UdpPktinfoTransport client;
     const auto streamPort = static_cast<std::uint16_t>(config.gvspPort + 10);
-    REQUIRE(client.open("127.0.0.2", streamPort, error));
+    REQUIRE(client.open(hostIp, streamPort, error));
 
-    REQUIRE(send_and_ack(client, "127.0.0.2", 1, 0x0a00, 2, error));
-    REQUIRE(send_and_ack(client, "127.0.0.2", 2, 0x0d18,
-                         camera::core::Ipv4Address{127, 0, 0, 2}.host_value(), error));
-    REQUIRE(send_and_ack(client, "127.0.0.2", 3, 0x0d00, streamPort, error));
-    REQUIRE(send_and_ack(client, "127.0.0.2", 4, 0x0124, 1, error));
+    REQUIRE(send_and_ack(client, cameraIp, 1, 0x0a00, 2, error));
+    REQUIRE(send_and_ack(client, cameraIp, 2, 0x0d18, peer.hostAddress.host_value(), error));
+    REQUIRE(send_and_ack(client, cameraIp, 3, 0x0d00, streamPort, error));
+    REQUIRE(send_and_ack(client, cameraIp, 4, 0x0124, 1, error));
 
     bool sawLeader = false;
     bool sawPayload = false;
@@ -89,8 +97,8 @@ TEST_CASE("GVCP AcquisitionStart begins a complete GVSP stream", "[GvcpAcquisiti
         else if (content == 2) sawTrailer = true;
     }
 
-    REQUIRE(send_and_ack(client, "127.0.0.2", 5, 0x0124, 0, error));
-    REQUIRE(send_and_ack(client, "127.0.0.2", 6, 0x0d00, 0, error));
+    REQUIRE(send_and_ack(client, cameraIp, 5, 0x0124, 0, error));
+    REQUIRE(send_and_ack(client, cameraIp, 6, 0x0d00, 0, error));
 
     engine.stop();
     client.close();

@@ -115,7 +115,9 @@ struct WintunPeer::Implementation {
     WINTUN_RELEASE_RECEIVE_PACKET_FUNC* releaseReceivePacket{};
     WINTUN_ALLOCATE_SEND_PACKET_FUNC* allocateSendPacket{};
     WINTUN_SEND_PACKET_FUNC* sendPacket{};
-    std::mutex mutex;
+    // Wintun 会话本身线程安全；收发分锁，避免接收侧等待事件时阻塞发送。
+    std::mutex receiveMutex;
+    std::mutex sendMutex;
 };
 
 WintunPeer::~WintunPeer() { stop(); }
@@ -190,6 +192,7 @@ bool WintunPeer::start(const core::CameraConfig& config, const std::filesystem::
     implementation->address.Address.si_family = AF_INET;
     implementation->address.Address.Ipv4.sin_addr.S_un.S_addr = htonl(host.host_value());
     implementation->address.OnLinkPrefixLength = static_cast<UINT8>(prefix);
+    implementation->address.DadState = IpDadStatePreferred;
     if (const auto status = CreateUnicastIpAddressEntry(&implementation->address); status != NO_ERROR) {
         error = "配置 Wintun 主机端 IPv4 失败 " + win32_error(status);
         log(spdlog::level::err, "address", error);
@@ -198,6 +201,8 @@ bool WintunPeer::start(const core::CameraConfig& config, const std::filesystem::
         return false;
     }
     implementation->addressCreated = true;
+    log(spdlog::level::trace, "address-added", std::format("adapter={} address={}/{} on-link", adapterName,
+                                                           host.to_string(), prefix));
 
     InitializeIpForwardEntry(&implementation->route);
     implementation->route.InterfaceLuid = implementation->luid;
@@ -215,6 +220,21 @@ bool WintunPeer::start(const core::CameraConfig& config, const std::filesystem::
         return false;
     }
     implementation->routeCreated = true;
+    log(spdlog::level::trace, "route-added", std::format("adapter={} destination={}/32 metric=1", adapterName,
+                                                         config.ip.to_string()));
+
+    // Wintun 默认 MTU=65535，GenTL 会按 90% MTU 协商 GVSP 包大小并判定无效；固定为以太网 1500。
+    MIB_IPINTERFACE_ROW interfaceRow{};
+    InitializeIpInterfaceEntry(&interfaceRow);
+    interfaceRow.InterfaceLuid = implementation->luid;
+    interfaceRow.Family = AF_INET;
+    interfaceRow.NlMtu = 1500;
+    const auto mtuStatus = SetIpInterfaceEntry(&interfaceRow);
+    if (mtuStatus != NO_ERROR) {
+        log(spdlog::level::err, "mtu", std::format("adapter={} mtu=1500 failed win32={}", adapterName, mtuStatus));
+    } else {
+        log(spdlog::level::trace, "mtu", std::format("adapter={} mtu=1500", adapterName));
+    }
 
     implementation->session = implementation->startSession(implementation->adapter, kRingCapacity);
     if (!implementation->session) {
@@ -227,12 +247,15 @@ bool WintunPeer::start(const core::CameraConfig& config, const std::filesystem::
         return false;
     }
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-    while (GetUnicastIpAddressEntry(&implementation->address) == NO_ERROR &&
+    auto addressStatus = GetUnicastIpAddressEntry(&implementation->address);
+    while (addressStatus == NO_ERROR &&
            implementation->address.DadState == IpDadStateTentative && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        addressStatus = GetUnicastIpAddressEntry(&implementation->address);
     }
-    if (implementation->address.DadState != IpDadStatePreferred) {
-        error = "Wintun 主机端 IPv4 未进入可用状态";
+    if (addressStatus != NO_ERROR || implementation->address.DadState != IpDadStatePreferred) {
+        error = "Wintun 主机端 IPv4 未进入可用状态 status=" + std::to_string(addressStatus) +
+                " dad-state=" + std::to_string(static_cast<unsigned>(implementation->address.DadState));
         log(spdlog::level::err, "address-ready", error);
         implementation->endSession(implementation->session);
         DeleteIpForwardEntry2(&implementation->route);
@@ -243,6 +266,8 @@ bool WintunPeer::start(const core::CameraConfig& config, const std::filesystem::
     }
     info_ = {adapterName, host, config.ip};
     implementation->active = true;
+    log(spdlog::level::trace, "address-ready", std::format("adapter={} dad-state={}", adapterName,
+                                                           static_cast<unsigned>(implementation->address.DadState)));
     {
         std::lock_guard lock(implementationMutex_);
         implementation_ = implementation;
@@ -260,7 +285,7 @@ std::optional<std::vector<std::byte>> WintunPeer::receive(std::string& error) {
         implementation = implementation_;
     }
     if (!implementation) return std::nullopt;
-    std::lock_guard lock(implementation->mutex);
+    std::lock_guard lock(implementation->receiveMutex);
     if (!implementation->active) return std::nullopt;
     DWORD size{};
     auto* packet = implementation->receivePacket(implementation->session, &size);
@@ -294,7 +319,7 @@ bool WintunPeer::send(std::span<const std::byte> packet, std::string& error) {
         error = "Wintun peer 未运行";
         return false;
     }
-    std::lock_guard lock(implementation->mutex);
+    std::lock_guard lock(implementation->sendMutex);
     if (!implementation->active) {
         error = "Wintun peer 正在停止";
         return false;
@@ -316,7 +341,7 @@ void WintunPeer::stop() noexcept {
         implementation = std::move(implementation_);
     }
     if (!implementation) return;
-    std::lock_guard lock(implementation->mutex);
+    std::scoped_lock lock(implementation->receiveMutex, implementation->sendMutex);
     implementation->active = false;
     if (implementation->session) implementation->endSession(implementation->session);
     if (implementation->routeCreated) {

@@ -1,6 +1,8 @@
 #include <QApplication>
-#include <QStandardPaths>
 #include <QDir>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 #include <exception>
 #include <iostream>
@@ -15,12 +17,28 @@ int main(int argc, char *argv[]) {
         QApplication app(argc, argv);
         app.setOrganizationName(QStringLiteral("CameraEmulator"));
         app.setApplicationName(QStringLiteral("CameraEmulator"));
-        const auto overrideLogDirectory = qEnvironmentVariable("CAMERA_LOG_DIR");
-        const auto logDirectory = overrideLogDirectory.isEmpty()
-            ? QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath(QStringLiteral("logs"))
-            : overrideLogDirectory;
+        const auto applicationDirectory = QCoreApplication::applicationDirPath();
+        const auto logDirectory = QDir(applicationDirectory).filePath(QStringLiteral("logs"));
+        auto level =
+#ifdef _DEBUG
+            spdlog::level::trace;
+#else
+            spdlog::level::err;
+#endif
+        QFile settings(QDir(applicationDirectory).filePath(QStringLiteral("camera-emulator.json")));
+        if (settings.open(QIODevice::ReadOnly)) {
+            const auto document = QJsonDocument::fromJson(settings.readAll());
+            if (document.isObject()) {
+                const auto value = document.object().value(QStringLiteral("logLevel")).toString().toStdString();
+                const auto parsed = spdlog::level::from_str(value);
+                if (parsed != spdlog::level::off) level = parsed;
+            }
+        } else if (settings.exists()) {
+            std::clog << "ERROR Main logging-config 无法读取 EXE 同级配置："
+                      << settings.fileName().toStdString() << '\n';
+        }
         try {
-            camera::infra::Logging::initialize(logDirectory.toStdString());
+            camera::infra::Logging::initialize(logDirectory.toStdString(), level);
             camera::infra::Logging::write(spdlog::level::info, "Main", "startup", "camera_emulator started");
         } catch (const std::exception& exception) {
             std::clog << "ERROR Main logging-init " << exception.what() << '\n';
