@@ -1,0 +1,18 @@
+{
+  "level": "full",
+  "phase": "finishing",
+  "grilled": true,
+  "designConfirmed": false,
+  "planReviewed": false,
+  "reviewed": false,
+  "archived": true,
+  "confirmWaived": false,
+  "reviewSessionID": null,
+  "reviewFallback": false,
+  "reviewAxisSessions": {
+    "spec": "ses_e1bddf7b7ffeRjAYnDlyG8R9rr",
+    "contract": "ses_e1bddf7b6fferLmj16Dl64O2Cy",
+    "standards": "ses_e1bddf7b2ffe3kwoAekqx6Tg0z"
+  },
+  "followUps": []
+}

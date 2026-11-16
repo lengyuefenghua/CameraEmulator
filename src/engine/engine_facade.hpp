@@ -37,6 +37,10 @@ public:
     [[nodiscard]] bool switch_and_start(core::CameraConfig config, std::string& error);
     [[nodiscard]] bool write_register(const std::string& peerIp, std::uint32_t address,
                                       std::uint32_t value, std::string& error);
+    // 界面参数写入入口：按特征名称定位寄存器，成功后配置随寄存器同步更新。
+    [[nodiscard]] bool write_feature(const std::string& name, std::uint32_t value, std::string& error);
+    // 界面回读入口：按特征名称读取当前寄存器值，不触发写入。
+    [[nodiscard]] bool read_feature(const std::string& name, std::uint32_t& value) const;
     [[nodiscard]] bool acquire_control(const std::string& peerIp, std::string& error);
     [[nodiscard]] bool acquire_control(std::string peerIp, std::uint32_t privilege, std::string& error);
     [[nodiscard]] bool start_acquisition(std::string& error);

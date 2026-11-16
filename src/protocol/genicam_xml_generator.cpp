@@ -39,6 +39,20 @@ std::string escape(std::string_view text) {
     return result;
 }
 
+// GenICam 的 ModelName 属性只接受 [A-Za-z][0-9A-Za-z_]*，用户型号（如 vc-640）需要投影时规范化。
+std::string model_name(std::string value) {
+    for (auto& character : value) {
+        const auto valid = (character >= '0' && character <= '9') || (character >= 'A' && character <= 'Z') ||
+                           (character >= 'a' && character <= 'z') || character == '_';
+        if (!valid) character = '_';
+    }
+    if (value.empty() || !((value.front() >= 'A' && value.front() <= 'Z') ||
+                           (value.front() >= 'a' && value.front() <= 'z'))) {
+        value.insert(value.begin(), 'M');
+    }
+    return value;
+}
+
 const core::RegisterSpec* find_register(const core::RegisterMap& map, std::uint32_t address) {
     for (const auto& item : map.registers()) {
         if (item.address == address) return &item;
@@ -140,7 +154,7 @@ std::string GenicamXmlGenerator::generate(const core::RegisterMap& registerMap) 
     std::ostringstream xml;
     const auto& config = registerMap.config();
     xml << "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
-        << "<RegisterDescription ModelName=\"" << escape(config.model) << "\" VendorName=\""
+        << "<RegisterDescription ModelName=\"" << escape(model_name(config.model)) << "\" VendorName=\""
         << escape(config.vendor) << "\" StandardNameSpace=\"None\" SchemaMajorVersion=\"1\""
         << " SchemaMinorVersion=\"1\" SchemaSubMinorVersion=\"0\" MajorVersion=\"1\""
         << " MinorVersion=\"0\" SubMinorVersion=\"0\" ToolTip=\"GigE Vision camera simulator\""

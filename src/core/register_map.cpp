@@ -71,13 +71,10 @@ constexpr std::uint32_t kPacketSize = addresses::kStreamPacketSize;
 constexpr std::uint32_t kPacketDelay = addresses::kStreamPacketDelay;
 constexpr std::uint32_t kStreamIp = addresses::kStreamDestination;
 
-std::vector<EnumEntry> pixel_entries() {
-    return {{"Mono8", static_cast<std::uint32_t>(PixelFormat::Mono8)},
-            {"RGB8", static_cast<std::uint32_t>(PixelFormat::RGB8)},
-            {"BayerGR8", static_cast<std::uint32_t>(PixelFormat::BayerGR8)},
-            {"BayerRG8", static_cast<std::uint32_t>(PixelFormat::BayerRG8)},
-            {"BayerGB8", static_cast<std::uint32_t>(PixelFormat::BayerGB8)},
-            {"BayerBG8", static_cast<std::uint32_t>(PixelFormat::BayerBG8)}};
+std::vector<EnumEntry> pixel_entries(bool color) {
+    // 颜色模式创建时定型：黑白只提供 Mono8，彩色只提供 RGB8。
+    if (color) return {{"RGB8", static_cast<std::uint32_t>(PixelFormat::RGB8)}};
+    return {{"Mono8", static_cast<std::uint32_t>(PixelFormat::Mono8)}};
 }
 
 bool is_bayer(PixelFormat format) {
@@ -96,12 +93,16 @@ std::vector<EnumEntry> auto_modes() { return {{"Off", 0}, {"Once", 1}, {"Continu
 } // namespace
 
 RegisterMap::RegisterMap(CameraConfig config) : config_(std::move(config)) {
-    // 传感器尺寸在构造时固定：优先使用配置显式值，否则以输出几何作为传感器。；
-    sensorWidth_ = config_.sensorWidth != 0 ? config_.sensorWidth : config_.width;
-    sensorHeight_ = config_.sensorHeight != 0 ? config_.sensorHeight : config_.height;
-    // XML 只能在构造时给一次快照：Offset 给满量程（传感器减 1），真实可写范围由 write_u32 按当前 RoI 动态判定。
-    const auto offsetXMax = sensorWidth_ > 0 ? sensorWidth_ - 1 : 0;
-    const auto offsetYMax = sensorHeight_ > 0 ? sensorHeight_ - 1 : 0;
+    const bool lineScan = config_.sensorType == SensorType::Line;
+    // 线阵：传感器宽度固定 1 条感光线，每行像素即宽度上限，行数上限放宽到通用上限。
+    sensorWidth_ = lineScan ? 1u : (config_.sensorWidth != 0 ? config_.sensorWidth : config_.width);
+    sensorHeight_ = lineScan ? config_.width
+                             : (config_.sensorHeight != 0 ? config_.sensorHeight : config_.height);
+    roiWidthMax_ = lineScan ? 16384u : sensorWidth_;
+    roiHeightMax_ = lineScan ? 16384u : sensorHeight_;
+    // XML 只能在构造时给一次快照：Offset 给满量程（RoI 上限减 1），真实可写范围由 write_u32 按当前 RoI 动态判定。
+    const auto offsetXMax = roiWidthMax_ > 0 ? roiWidthMax_ - 1 : 0;
+    const auto offsetYMax = roiHeightMax_ > 0 ? roiHeightMax_ - 1 : 0;
     add_scalar("GevVersion", kVersion, 0x00020002, RegisterAccess::ReadOnly);
     add_scalar("GevDeviceMode", kDeviceMode, 0x80000000, RegisterAccess::ReadOnly);
     add_scalar("GevDeviceMACAddressHigh", kMacHigh, 0x00000200, RegisterAccess::ReadOnly);
@@ -114,7 +115,7 @@ RegisterMap::RegisterMap(CameraConfig config) : config_(std::move(config)) {
     add_string("DeviceVersion", kVersionString, 32, config_.version, "DeviceVersion");
     add_string("DeviceManufacturerInfo", kManufacturerInfo, 48, config_.manufacturerInfo, "DeviceManufacturerInfo");
     add_string("DeviceID", kSerial, 16, config_.serial, "DeviceID");
-    add_string("UserDefinedName", kUserName, 16, config_.id);
+    add_string("UserDefinedName", kUserName, 16, config_.name);
     add_scalar("SensorHeightRegister", kSensorHeight, sensorHeight_, RegisterAccess::ReadOnly,
                "SensorHeight", FeatureKind::Integer, 1, 16384);
     add_scalar("SensorWidthRegister", kSensorWidth, sensorWidth_, RegisterAccess::ReadOnly,
@@ -124,15 +125,16 @@ RegisterMap::RegisterMap(CameraConfig config) : config_(std::move(config)) {
     add_scalar("OffsetYRegister", addresses::kOffsetY, 0, RegisterAccess::ReadWrite,
                "OffsetY", FeatureKind::Integer, 0, offsetYMax);
     add_scalar("WidthRegister", kWidth, config_.width, RegisterAccess::ReadWrite,
-               "Width", FeatureKind::Integer, 1, sensorWidth_);
+               "Width", FeatureKind::Integer, 1, roiWidthMax_);
     add_scalar("HeightRegister", kHeight, config_.height, RegisterAccess::ReadWrite,
-               "Height", FeatureKind::Integer, 1, sensorHeight_);
+               "Height", FeatureKind::Integer, 1, roiHeightMax_);
     add_scalar("BinningHorizontalRegister", addresses::kBinningHorizontal, 1, RegisterAccess::ReadWrite,
                "BinningHorizontal", FeatureKind::Integer, 1, 16);
     add_scalar("BinningVerticalRegister", addresses::kBinningVertical, 1, RegisterAccess::ReadWrite,
                "BinningVertical", FeatureKind::Integer, 1, 16);
     add_scalar("PixelFormatRegister", kPixelFormat, static_cast<std::uint32_t>(config_.pixelFormat),
-               RegisterAccess::ReadWrite, "PixelFormat", FeatureKind::Enumeration, 0, 0xffffffff, pixel_entries());
+               RegisterAccess::ReadWrite, "PixelFormat", FeatureKind::Enumeration, 0, 0xffffffff,
+               pixel_entries(config_.pixelFormat != PixelFormat::Mono8));
     add_scalar("PayloadSizeRegister", kPayloadSize,
                static_cast<std::uint32_t>(config_.width) * config_.height *
                    (config_.pixelFormat == PixelFormat::RGB8 ? 3u : 1u),
@@ -230,9 +232,17 @@ RegisterMap::RegisterMap(CameraConfig config) : config_(std::move(config)) {
     add_scalar("GevStreamChannel0IPAddressRegister", kStreamIp, 0,
                RegisterAccess::ReadWrite, "GevSCDA", FeatureKind::Integer, 0, 0xffffffff);
     // 帧率特性按 fps 整数暴露（旧实现存周期微秒且写入不生效），写入直接驱动 GVSP 发送周期。
-    add_scalar("AcquisitionFrameRateRegister", kFramePeriod, config_.frameRate,
-               RegisterAccess::ReadWrite, "AcquisitionFrameRate", FeatureKind::Integer,
-               1, 240);
+    // 线阵按行频驱动：帧率由行频÷行数派生且只读，避免两个节拍字段互相覆盖。
+    if (config_.sensorType == SensorType::Line) {
+        const auto framesPerSecond = config_.height == 0 ? 1u : std::max(1u, config_.frameRate / config_.height);
+        add_scalar("AcquisitionFrameRateRegister", kFramePeriod, framesPerSecond, RegisterAccess::ReadOnly,
+                   "AcquisitionFrameRate", FeatureKind::Integer, 1, 240);
+        add_scalar("AcquisitionLineRateRegister", addresses::kLineRate, config_.frameRate,
+                   RegisterAccess::ReadWrite, "AcquisitionLineRate", FeatureKind::Integer, 1, 100000);
+    } else {
+        add_scalar("AcquisitionFrameRateRegister", kFramePeriod, config_.frameRate,
+                   RegisterAccess::ReadWrite, "AcquisitionFrameRate", FeatureKind::Integer, 1, 240);
+    }
 }
 
 RegisterMap::Cell* RegisterMap::find(std::uint32_t address) {
@@ -354,20 +364,20 @@ bool RegisterMap::write_u32(std::uint32_t address, std::uint32_t value) {
         // 几何约束：RoI 必须落在传感器范围内（真实相机的 Width/Height/Offset 联动）。
         if (address == kWidth) {
             const auto offsetX = read_u32(addresses::kOffsetX).value_or(0);
-            if (value == 0 || offsetX > sensorWidth_ || value > sensorWidth_ - offsetX) return false;
+            if (value == 0 || offsetX > roiWidthMax_ || value > roiWidthMax_ - offsetX) return false;
             config_.width = value;
         }
         if (address == kHeight) {
             const auto offsetY = read_u32(addresses::kOffsetY).value_or(0);
-            if (value == 0 || offsetY > sensorHeight_ || value > sensorHeight_ - offsetY) return false;
+            if (value == 0 || offsetY > roiHeightMax_ || value > roiHeightMax_ - offsetY) return false;
             config_.height = value;
         }
         if (address == addresses::kOffsetX) {
             // 用减法判定，避免 value + width 的 uint32 回绕把越界写放进来。
-            if (config_.width > sensorWidth_ || value > sensorWidth_ - config_.width) return false;
+            if (config_.width > roiWidthMax_ || value > roiWidthMax_ - config_.width) return false;
         }
         if (address == addresses::kOffsetY) {
-            if (config_.height > sensorHeight_ || value > sensorHeight_ - config_.height) return false;
+            if (config_.height > roiHeightMax_ || value > roiHeightMax_ - config_.height) return false;
         }
         cell->value = value;
         if (address == kPixelFormat) {
@@ -385,6 +395,13 @@ bool RegisterMap::write_u32(std::uint32_t address, std::uint32_t value) {
         if (address == kHeartbeat) config_.heartbeatTimeoutMs = value;
         // 帧率特性写入后要同步到发送周期，否则客户端改了没反应。
         if (address == kFramePeriod) config_.frameRate = value;
+        // 线阵行频写入：同步配置并刷新派生的只读帧率节点。
+        if (address == addresses::kLineRate) {
+            config_.frameRate = value;
+            if (auto* frames = find(kFramePeriod)) {
+                frames->value = config_.height == 0 ? 1u : std::max(1u, value / config_.height);
+            }
+        }
         if (address == kStreamPort) config_.gvspPort = static_cast<std::uint16_t>(value);
     }
     ++generation_;

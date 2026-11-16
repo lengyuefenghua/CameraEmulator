@@ -34,13 +34,18 @@ struct Ipv4Address {
     static Ipv4Address parse(const std::string& text);
 };
 
+enum class SensorType { Area, Line };
+
 struct CameraConfig {
+    // id 是相机库的稳定键（文件名），不面向用户；name 是列表显示名。
     std::string id{"cam1"};
-    std::string vendor{"INOVANCE"};
-    std::string model{"VirtualGigE"};
+    std::string name{"面阵黑白-01"};
+    SensorType sensorType{SensorType::Area};
+    std::string vendor{"VirtualCamera"};
+    std::string model{"vc-640"};
     std::string serial{"CE000001"};
     std::string version{"1.0.0"};
-    std::string manufacturerInfo{"INOVANCE"};
+    std::string manufacturerInfo{"VirtualCamera"};
     Ipv4Address ip{127, 0, 0, 2};
     Ipv4Address subnetMask{255, 0, 0, 0};
     Ipv4Address gateway{0, 0, 0, 0};

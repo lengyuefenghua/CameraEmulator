@@ -45,6 +45,8 @@ inline constexpr std::uint32_t kReverseX = kFeatureBase + 0x7c;
 inline constexpr std::uint32_t kReverseY = kFeatureBase + 0x80;
 inline constexpr std::uint32_t kTestPattern = kFeatureBase + 0x84;
 inline constexpr std::uint32_t kTestPatternColor = kFeatureBase + 0x88;
+// 线阵行频：与面阵帧率同地位，独立地址避免与帧率语义混用。
+inline constexpr std::uint32_t kLineRate = kFeatureBase + 0x8c;
 
 // 标准 Bootstrap：Gev 流通道与 CCP/心跳。
 inline constexpr std::uint32_t kStreamPort = 0x00000d00;

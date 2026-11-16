@@ -3,16 +3,22 @@
 #include <spdlog/sinks/basic_file_sink.h>
 #include <iostream>
 #include <algorithm>
+#include <cstdint>
 #include <ctime>
 #include <filesystem>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace camera::infra {
 namespace {
 
 std::mutex loggerMutex;
+std::mutex sinkMutex;
+std::vector<std::pair<std::uint64_t, Logging::LogSink>> sinks;
+std::uint64_t nextSinkId = 1;
 std::filesystem::path logDirectory;
 std::string currentDay;
 spdlog::level::level_enum currentLevel = spdlog::level::info;
@@ -71,20 +77,53 @@ void Logging::shutdown() noexcept {
 void Logging::write(spdlog::level::level_enum level, std::string_view module,
                     std::string_view source, std::string_view message) noexcept {
     try {
-        std::lock_guard lock(loggerMutex);
-        if (logger_) {
-            const auto today = local_day();
-            if (today != currentDay) {
-                logger_ = make_daily_logger_locked(today);
-                currentDay = today;
+        {
+            std::lock_guard lock(loggerMutex);
+            if (logger_) {
+                const auto today = local_day();
+                if (today != currentDay) {
+                    logger_ = make_daily_logger_locked(today);
+                    currentDay = today;
+                }
+                logger_->log(level, "{} {} {}", module, source, message);
+                if (level >= spdlog::level::err) logger_->flush();
+            } else if (level >= spdlog::level::err) {
+                std::clog << "ERROR " << module << ' ' << source << ' ' << message << '\n';
             }
-            logger_->log(level, "{} {} {}", module, source, message);
-            if (level >= spdlog::level::err) logger_->flush();
-        } else if (level >= spdlog::level::err) {
-            std::clog << "ERROR " << module << ' ' << source << ' ' << message << '\n';
+        }
+        // 订阅回调在锁外执行，避免界面回调里再次写日志时死锁。
+        std::vector<LogSink> targets;
+        {
+            std::lock_guard lock(sinkMutex);
+            targets.reserve(sinks.size());
+            for (const auto& entry : sinks) targets.push_back(entry.second);
+        }
+        if (targets.empty()) return;
+        std::string text;
+        text.reserve(module.size() + source.size() + message.size() + 2);
+        text.append(module).append(" ").append(source).append(" ").append(message);
+        for (auto& sink : targets) {
+            try {
+                sink(level, text);
+            } catch (...) {
+            }
         }
     } catch (...) {
     }
+}
+
+std::uint64_t Logging::subscribe(LogSink sink) {
+    std::lock_guard lock(sinkMutex);
+    const auto id = nextSinkId++;
+    sinks.emplace_back(id, std::move(sink));
+    return id;
+}
+
+void Logging::unsubscribe(std::uint64_t id) noexcept {
+    std::lock_guard lock(sinkMutex);
+    sinks.erase(std::remove_if(sinks.begin(), sinks.end(),
+                               [id](const auto& entry) { return entry.first == id; }),
+                sinks.end());
 }
 
 void Logging::set_level(spdlog::level::level_enum level) noexcept {

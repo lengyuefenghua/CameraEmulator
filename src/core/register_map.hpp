@@ -82,6 +82,9 @@ private:
     CameraConfig config_;
     std::uint32_t sensorWidth_{};
     std::uint32_t sensorHeight_{};
+    // RoI 上限：线阵用「每行像素 / 行数上限」而不是传感器几何，避免传感器宽度 1 把 Width 压成 1。
+    std::uint32_t roiWidthMax_{};
+    std::uint32_t roiHeightMax_{};
     std::vector<FeatureSpec> features_;
     std::vector<RegisterSpec> registers_;
     std::vector<Cell> cells_;

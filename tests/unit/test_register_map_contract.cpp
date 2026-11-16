@@ -5,6 +5,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <map>
 #include <set>
 #include <sstream>
@@ -161,4 +162,32 @@ TEST_CASE("RoI offsets reject values that would wrap the sensor bound", "[Regist
     // 0xFFFFFFFF + 640 在 uint32 里回绕成 639，减法式判定必须拒绝。
     REQUIRE_FALSE(map.write_u32(camera::core::addresses::kOffsetX, 0xFFFFFFFFu));
     REQUIRE_FALSE(map.write_u32(camera::core::addresses::kOffsetY, 0xFFFFFFFFu));
+}
+
+TEST_CASE("Line scan keeps sensor width one but allows per-line pixel width", "[RegisterMapContract]") {
+    camera::core::CameraConfig config;
+    config.sensorType = camera::core::SensorType::Line;
+    config.sensorWidth = 1;
+    config.sensorHeight = 2048;
+    config.width = 2048;
+    config.height = 256;
+    config.frameRate = 20000;
+    camera::core::RegisterMap map(config);
+
+    REQUIRE(map.read_u32(camera::core::addresses::kSensorWidth).value_or(0) == 1);
+    // 传感器宽度 1 不能把可写宽度上限压成 1，且每行像素可以调大。
+    REQUIRE(map.write_u32(camera::core::addresses::kWidth, 2048));
+    REQUIRE(map.write_u32(camera::core::addresses::kHeight, 256));
+    REQUIRE(map.write_u32(camera::core::addresses::kWidth, 4096));
+    REQUIRE_FALSE(map.write_u32(camera::core::addresses::kWidth, 16385));
+
+    const auto lineRate = std::find_if(map.features().begin(), map.features().end(),
+                                       [](const auto& feature) { return feature.name == "AcquisitionLineRate"; });
+    REQUIRE(lineRate != map.features().end());
+    REQUIRE(lineRate->maximum == 100000);
+    REQUIRE(map.write_u32(camera::core::addresses::kLineRate, 20000));
+    REQUIRE(map.config().frameRate == 20000);
+    // 帧率由行频÷行数派生且只读，避免两个节拍字段互相覆盖。
+    REQUIRE(map.read_u32(camera::core::addresses::kFramePeriod).value_or(0) == 78);
+    REQUIRE_FALSE(map.write_u32(camera::core::addresses::kFramePeriod, 30));
 }

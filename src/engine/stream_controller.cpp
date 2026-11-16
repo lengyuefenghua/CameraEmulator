@@ -441,8 +441,12 @@ void StreamController::loop() {
                 running_ = false;
                 break;
             }
-            const auto frameRate = std::max<std::uint32_t>(1, config.frameRate);
-            std::this_thread::sleep_for(std::chrono::milliseconds(1000 / frameRate));
+            // 线阵按「行数 ÷ 行频」得到整帧间隔，面阵仍按帧率。
+            const auto rate = std::max<std::uint32_t>(1, config.frameRate);
+            const auto interval = config.sensorType == core::SensorType::Line
+                ? std::chrono::microseconds(static_cast<std::int64_t>(1000000ull * std::max(1u, config.height) / rate))
+                : std::chrono::microseconds(static_cast<std::int64_t>(1000000ull / rate));
+            std::this_thread::sleep_for(interval);
         }
     } catch (const std::exception& exception) {
         log_stream("ERROR", "worker", "camera=" + registers_.config().id + " exception=" + exception.what());

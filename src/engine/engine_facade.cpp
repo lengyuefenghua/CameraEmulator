@@ -1,8 +1,11 @@
 #include "engine/engine_facade.hpp"
 
 #include "core/validation.hpp"
+#include "core/register_addresses.hpp"
 #include "infra/logging.hpp"
 #include "protocol/genicam_xml_generator.hpp"
+
+#include <algorithm>
 
 using camera::infra::Logging;
 
@@ -137,6 +140,50 @@ bool EngineFacade::acquire_control(const std::string& peerIp, std::string& error
         return false;
     }
     return camera_->session().acquire(peerIp, 2, error);
+}
+
+bool EngineFacade::write_feature(const std::string& name, std::uint32_t value, std::string& error) {
+    if (!camera_) {
+        error = "camera has not been configured";
+        return false;
+    }
+    const auto& features = camera_->registers().features();
+    const auto feature = std::find_if(features.begin(), features.end(),
+                                      [&name](const auto& item) { return item.name == name; });
+    if (feature == features.end()) {
+        error = "unknown feature: " + name;
+        return false;
+    }
+    const auto previous = camera_->registers().read_u32(feature->address).value_or(0);
+    const bool started = camera_->registers().acquisition_running();
+    if (!camera_->registers().write_u32(feature->address, value)) {
+        error = "feature write rejected";
+        return false;
+    }
+    const bool nowRunning = camera_->registers().acquisition_running();
+    if (!started && nowRunning && !camera_->stream().start(error)) {
+        // 与 GVCP 写入路径一致：流启动失败要撤销采集状态，避免寄存器与实际流分离。
+        (void)camera_->registers().write_u32(core::addresses::kAcquisitionCommand, 0);
+        log_error("EngineFacade", "acquisition-start", "camera=" + camera_->config().id + " reason=" + error);
+        return false;
+    }
+    if (started && !nowRunning) camera_->stream().stop();
+    Logging::write(spdlog::level::info, "EngineFacade", "feature-write",
+                   "camera=" + camera_->config().id + " feature=" + name +
+                       " from=" + std::to_string(previous) + " to=" + std::to_string(value));
+    return true;
+}
+
+bool EngineFacade::read_feature(const std::string& name, std::uint32_t& value) const {
+    if (!camera_) return false;
+    const auto& features = camera_->registers().features();
+    const auto feature = std::find_if(features.begin(), features.end(),
+                                      [&name](const auto& item) { return item.name == name; });
+    if (feature == features.end()) return false;
+    const auto current = camera_->registers().read_u32(feature->address);
+    if (!current) return false;
+    value = *current;
+    return true;
 }
 
 bool EngineFacade::write_register(const std::string& peerIp, std::uint32_t address,
