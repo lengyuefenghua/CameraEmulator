@@ -1,0 +1,23 @@
+{
+  "level": "full",
+  "phase": "finishing",
+  "grilled": true,
+  "designConfirmed": true,
+  "planReviewed": true,
+  "reviewed": true,
+  "archived": true,
+  "confirmWaived": false,
+  "reviewSessionID": "ses_e1ae84203ffemKY0kAKqDFyGw3",
+  "reviewFallback": false,
+  "reviewAxisSessions": {
+    "combined": "ses_e17b545f3ffe0jzBfS1UAbMUJV"
+  },
+  "followUps": [
+    "FramePool 加上复用延迟后，停止路径的 break 需要补 pool_.release。",
+    "帧率统计在单帧超过 5 秒时不会严格每 5 秒输出（线阵低行频场景）。",
+    "环满 WARN 未带 camera/adapter 上下文，双相机时无法区分来源。",
+    "探针彩色扫描需在参数集恢复后再写 PixelFormat 并校验负载大小。",
+    "原地/向量编码的逐字节对照测试（原任务 2.3）。",
+    "打包目录可精简约 60 MB（详见评审回复）。"
+  ]
+}

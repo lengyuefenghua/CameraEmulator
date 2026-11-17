@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -36,6 +37,12 @@ public:
     void stop() noexcept;
     [[nodiscard]] bool is_running() const noexcept;
     [[nodiscard]] const WintunPeerInfo& info() const noexcept { return info_; }
+
+    // 大图发送：每包一次加锁，锁内分配发送缓冲、由 fill 原地写入、提交后立即释放锁，
+    // 使 GVCP 应答能在包间插入。发送环满时短暂等待重试；is_stopping 为真或停滞超过 2 秒即失败。
+    [[nodiscard]] bool send_with(std::uint32_t packetSize,
+                                 const std::function<std::size_t(std::span<std::byte>)>& fill,
+                                 const std::function<bool()>& is_stopping, std::string& error);
 
 private:
     struct Implementation;

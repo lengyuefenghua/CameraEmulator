@@ -59,7 +59,8 @@ core::CameraConfig adopt_image_geometry(core::CameraConfig config) {
     const auto adopt = [&](const std::filesystem::path& candidate) {
         const auto size = infra::win32::image_dimensions(candidate, error);
         // 超过寄存器上限的图像保持档案设置，避免把 XML 的 Width/Height 撑爆。
-        if (!size || size->width == 0 || size->height == 0 || size->width > 16384 || size->height > 16384) return false;
+        if (!size || size->width == 0 || size->height == 0 ||
+            size->width > core::kMaxImageDimension || size->height > core::kMaxImageDimension) return false;
         width = size->width;
         height = size->height;
         return true;

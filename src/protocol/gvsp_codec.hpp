@@ -25,6 +25,12 @@ public:
                                                         bool last);
     [[nodiscard]] static std::vector<std::byte> trailer(std::uint16_t streamChannel, std::uint16_t blockId,
                                                         std::uint32_t packetId, std::uint32_t height = 0);
+    // 原地写入：供发送缓冲直接组包，避免逐包堆分配与额外拷贝。返回写入字节数。
+    static std::size_t leader_into(std::byte* out, const GvspFrameInfo& info);
+    static std::size_t payload_into(std::byte* out, std::uint16_t blockId, std::uint32_t packetId,
+                                    std::span<const std::byte> data);
+    static std::size_t trailer_into(std::byte* out, std::uint16_t blockId, std::uint32_t packetId,
+                                    std::uint32_t height);
 };
 
 } // namespace camera::protocol

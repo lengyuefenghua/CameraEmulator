@@ -20,7 +20,10 @@
 namespace camera::infra::win32 {
 namespace {
 
-constexpr DWORD kRingCapacity = 0x400000;
+constexpr DWORD kRingCapacity = 0x4000000;
+// GVSP 包长由客户端按自身策略协商（实测绘在 1500 MTU 下写入 1444 且只接受该值），
+// 提高适配器 MTU 不会让客户端协商出更大的包，因此保持以太网标准 MTU。
+constexpr ULONG kAdapterMtu = 1500;
 
 std::string win32_error(DWORD code) {
     return std::format("win32={}", code);
@@ -223,18 +226,25 @@ bool WintunPeer::start(const core::CameraConfig& config, const std::filesystem::
     log(spdlog::level::trace, "route-added", std::format("adapter={} destination={}/32 metric=1", adapterName,
                                                          config.ip.to_string()));
 
-    // Wintun 默认 MTU=65535，GenTL 会按 90% MTU 协商 GVSP 包大小并判定无效；固定为以太网 1500。
+    // 适配器 MTU 保持以太网标准值；客户端按自身策略协商 GVSP 包长，与本适配器 MTU 无关。
+    // 设置失败会让适配器停在 Wintun 默认 MTU，仍能发小包但行为不可预期，因此直接拒绝启动。
     MIB_IPINTERFACE_ROW interfaceRow{};
     InitializeIpInterfaceEntry(&interfaceRow);
     interfaceRow.InterfaceLuid = implementation->luid;
     interfaceRow.Family = AF_INET;
-    interfaceRow.NlMtu = 1500;
+    interfaceRow.NlMtu = kAdapterMtu;
     const auto mtuStatus = SetIpInterfaceEntry(&interfaceRow);
     if (mtuStatus != NO_ERROR) {
-        log(spdlog::level::err, "mtu", std::format("adapter={} mtu=1500 failed win32={}", adapterName, mtuStatus));
-    } else {
-        log(spdlog::level::trace, "mtu", std::format("adapter={} mtu=1500", adapterName));
+        error = "配置 Wintun 适配器 MTU 失败 " + win32_error(mtuStatus);
+        log(spdlog::level::err, "mtu",
+            std::format("adapter={} mtu={} failed win32={}", adapterName, kAdapterMtu, mtuStatus));
+        DeleteIpForwardEntry2(&implementation->route);
+        DeleteUnicastIpAddressEntry(&implementation->address);
+        implementation->closeAdapter(implementation->adapter);
+        FreeLibrary(implementation->module);
+        return false;
     }
+    log(spdlog::level::trace, "mtu", std::format("adapter={} mtu={}", adapterName, kAdapterMtu));
 
     implementation->session = implementation->startSession(implementation->adapter, kRingCapacity);
     if (!implementation->session) {
@@ -332,6 +342,76 @@ bool WintunPeer::send(std::span<const std::byte> packet, std::string& error) {
     std::memcpy(target, packet.data(), packet.size());
     implementation->sendPacket(implementation->session, target);
     return true;
+}
+
+bool WintunPeer::send_with(std::uint32_t packetSize, const std::function<std::size_t(std::span<std::byte>)>& fill,
+                           const std::function<bool()>& is_stopping, std::string& error) {
+    if (packetSize == 0 || packetSize > WINTUN_MAX_IP_PACKET_SIZE) {
+        error = "Wintun 发送报文无效";
+        return false;
+    }
+    std::shared_ptr<Implementation> implementation;
+    {
+        std::lock_guard lock(implementationMutex_);
+        implementation = implementation_;
+    }
+    if (!implementation) {
+        error = "Wintun peer 未运行";
+        return false;
+    }
+    const auto stallDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    for (;;) {
+        if (is_stopping()) {
+            error = "Wintun peer 正在停止";
+            return false;
+        }
+        bool overflowed = false;
+        {
+            // 锁只覆盖单包：分配、原地写入、提交，避免长时间持有发送锁阻塞 GVCP 应答。
+            std::lock_guard lock(implementation->sendMutex);
+            if (!implementation->active) {
+                error = "Wintun peer 正在停止";
+                return false;
+            }
+            auto* target = implementation->allocateSendPacket(implementation->session, static_cast<DWORD>(packetSize));
+            if (!target) {
+                // 发送环满属于正常反压：等待驱动排空后重试，不丢整帧。
+                const auto status = GetLastError();
+                overflowed = status == ERROR_BUFFER_OVERFLOW;
+                if (!overflowed) error = "Wintun 分配发送缓冲失败 " + win32_error(status);
+            } else {
+                const auto written = fill(std::span<std::byte>(reinterpret_cast<std::byte*>(target), packetSize));
+                if (written != packetSize) {
+                    error = "Wintun 发送报文写入不完整";
+                    return false;
+                }
+                implementation->sendPacket(implementation->session, target);
+                return true;
+            }
+        }
+        if (!overflowed) return false;
+        if (std::chrono::steady_clock::now() >= stallDeadline) {
+            error = "Wintun 发送环持续满 2 秒";
+            return false;
+        }
+        // 环满属正常反压：每秒至多记一条 WARN，避免刷屏。
+        {
+            static thread_local auto lastWarn = std::chrono::steady_clock::time_point{};
+            const auto now = std::chrono::steady_clock::now();
+            if (lastWarn.time_since_epoch().count() == 0 || now - lastWarn >= std::chrono::seconds(1)) {
+                log(spdlog::level::warn, "ring-full", "发送环已满，等待驱动排空后重试");
+                lastWarn = now;
+            }
+        }
+        // 环满时先让出时间片等待，避免 sleep 被 Windows 定时器粒度放大成十几毫秒。
+        const auto spinUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
+        while (std::chrono::steady_clock::now() < spinUntil && !is_stopping()) SwitchToThread();
+        if (is_stopping()) {
+            error = "Wintun peer 正在停止";
+            return false;
+        }
+        if (std::chrono::steady_clock::now() >= spinUntil) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
 }
 
 void WintunPeer::stop() noexcept {

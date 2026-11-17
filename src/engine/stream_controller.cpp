@@ -12,13 +12,66 @@
 #include <chrono>
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <string_view>
 #include <thread>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace camera::engine {
 using camera::infra::Logging;
 
 namespace {
+#ifdef _WIN32
+// Windows 默认定时器粒度约 15.6 ms，sleep_for 的短间隔会被向上取整到该粒度，帧率因此被压在
+// 1/15.6s 的档位上。这里用高分辨率可等待定时器等到截止前 1 ms，剩余部分忙等让出，保证短间隔精确。
+class HighResolutionTimer final {
+public:
+    HighResolutionTimer()
+        : handle_(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS)) {}
+    ~HighResolutionTimer() {
+        if (handle_) CloseHandle(handle_);
+    }
+    HighResolutionTimer(const HighResolutionTimer&) = delete;
+    HighResolutionTimer& operator=(const HighResolutionTimer&) = delete;
+    [[nodiscard]] bool valid() const noexcept { return handle_ != nullptr; }
+    bool wait_for(std::chrono::nanoseconds duration) {
+        LARGE_INTEGER due{};
+        due.QuadPart = -static_cast<LONGLONG>(duration.count() / 100); // 负值 = 相对时间，单位 100 ns
+        if (!SetWaitableTimer(handle_, &due, 0, nullptr, nullptr, FALSE)) return false;
+        return WaitForSingleObject(handle_, INFINITE) == WAIT_OBJECT_0;
+    }
+
+private:
+    HANDLE handle_{};
+};
+
+// 分片等待到截止时间：每片不超过 10 ms 且每片检查 running，停止时最多等 10 ms；
+// 每片尾部 1 ms 忙等，避免定时器粒度把节拍推后。
+void wait_until_deadline(std::chrono::steady_clock::time_point deadline, const std::atomic<bool>& running,
+                         HighResolutionTimer& timer) {
+    constexpr auto kSlice = std::chrono::milliseconds(10);
+    constexpr auto kSpin = std::chrono::milliseconds(1);
+    while (running) {
+        const auto remaining = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - std::chrono::steady_clock::now());
+        if (remaining.count() <= 0) return;
+        const auto slice = std::min<std::chrono::nanoseconds>(remaining, kSlice);
+        const auto spinPart = std::min<std::chrono::nanoseconds>(slice, kSpin);
+        const auto timerPart = slice - spinPart;
+        if (timerPart.count() > 0) {
+            if (!timer.valid() || !timer.wait_for(timerPart)) std::this_thread::sleep_for(timerPart);
+        }
+        const auto spinEnd = std::chrono::steady_clock::now() + spinPart;
+        while (running && std::chrono::steady_clock::now() < spinEnd) std::this_thread::yield();
+    }
+}
+#else
+void wait_until_deadline(std::chrono::steady_clock::time_point deadline, const std::atomic<bool>& running) {
+    if (running) std::this_thread::sleep_until(deadline);
+}
+#endif
 constexpr std::uint16_t kCameraGvspPort = 3957;
 constexpr std::uint32_t kStreamIpAddress = core::addresses::kStreamDestination;
 constexpr std::uint32_t kStreamPortAddress = core::addresses::kStreamPort;
@@ -28,7 +81,7 @@ constexpr std::uint32_t kAcquisitionModeAddress = core::addresses::kAcquisitionM
 constexpr std::uint32_t kTriggerModeAddress = core::addresses::kTriggerMode;
 constexpr std::uint32_t kTestPatternAddress = core::addresses::kTestPattern;
 constexpr std::uint32_t kTestPatternColorAddress = core::addresses::kTestPatternColor;
-constexpr std::uint64_t kFrameMemoryLimit = 128ull * 1024 * 1024;
+constexpr std::uint64_t kFrameMemoryLimit = core::kMaxFrameBytes;
 constexpr std::uint64_t kCacheMemoryLimit = 512ull * 1024 * 1024;
 
 std::string ipv4_from_value(std::uint32_t value) {
@@ -264,6 +317,16 @@ void StreamController::loop() {
     try {
         std::uint16_t blockId = 1;
         std::uint32_t lastTrigger = registers_.trigger_generation();
+        // 固定帧网格：到期时间只由锚点和间隔累加，落后时重新锚定而不是补帧追帧。
+        bool scheduleAnchored = false;
+        std::chrono::steady_clock::time_point nextDeadline{};
+        std::chrono::steady_clock::time_point lastPacingWarn{};
+#ifdef _WIN32
+        HighResolutionTimer frameTimer;
+        if (!frameTimer.valid()) {
+            log_stream("WARN", "timer", "camera=" + registers_.config().id + " 高精度定时器不可用，降级为普通等待");
+        }
+#endif
         while (running_) {
             const auto& config = registers_.config();
             const auto acquisitionMode = registers_.read_u32(kAcquisitionModeAddress).value_or(0);
@@ -278,6 +341,8 @@ void StreamController::loop() {
                 if (!running_) break;
                 if (registers_.trigger_generation() == lastTrigger) continue;
                 lastTrigger = registers_.trigger_generation();
+                // 触发等待可能持续数秒，收到触发后重新锚定网格，避免把等待时间算成节拍落后。
+                scheduleAnchored = false;
             }
 
             // TestPattern 非 Off 时按运行时特性生成图案，优先级高于档案图像源。
@@ -349,12 +414,20 @@ void StreamController::loop() {
                 break;
             }
             const auto totalBytes = static_cast<std::size_t>(totalBytes64);
-            frame->bytes.resize(totalBytes);
-            const auto rowBytes = static_cast<std::size_t>(config.width) * bytesPerPixel;
-            for (std::uint32_t row = 0; row < config.height; ++row) {
-                const auto sourceOffset = (static_cast<std::size_t>(row + offsetY) * sensorWidthNow + offsetX) * bytesPerPixel;
-                std::copy_n(image_.begin() + static_cast<std::ptrdiff_t>(sourceOffset), rowBytes,
-                            frame->bytes.begin() + static_cast<std::ptrdiff_t>(row * rowBytes));
+            // 整行宽且无横向偏移时 RoI 在源图里连续，直接按偏移发送，省掉每帧一次的整幅拷贝。
+            const bool contiguous = offsetX == 0 && config.width == sensorWidthNow;
+            const std::byte* payloadBase = image_.data();
+            if (contiguous) {
+                payloadBase += static_cast<std::ptrdiff_t>(offsetY) * sensorWidthNow * bytesPerPixel;
+            } else {
+                frame->bytes.resize(totalBytes);
+                const auto rowBytes = static_cast<std::size_t>(config.width) * bytesPerPixel;
+                for (std::uint32_t row = 0; row < config.height; ++row) {
+                    const auto sourceOffset = (static_cast<std::size_t>(row + offsetY) * sensorWidthNow + offsetX) * bytesPerPixel;
+                    std::copy_n(image_.begin() + static_cast<std::ptrdiff_t>(sourceOffset), rowBytes,
+                                frame->bytes.begin() + static_cast<std::ptrdiff_t>(row * rowBytes));
+                }
+                payloadBase = frame->bytes.data();
             }
 
             const auto destinationAddress = registers_.read_u32(kStreamIpAddress).value_or(0);
@@ -375,6 +448,9 @@ void StreamController::loop() {
             bool sentAll = true;
             std::string sendError;
             const auto frameStart = std::chrono::steady_clock::now();
+            // 按目标帧率换算的字节速率发送，避免整帧突发打爆接收端缓冲；帧率越高限速越宽。
+            const auto bytesPerSecond = static_cast<std::int64_t>(totalBytes) *
+                static_cast<std::int64_t>(std::max<std::uint32_t>(1, config.frameRate));
             const auto send_gvsp = [&](const std::vector<std::byte>& payload) {
                 const protocol::Ipv4UdpDatagram datagram{config.ip.host_value(), destinationAddress, kCameraGvspPort, port, payload};
                 const auto ipPacket = protocol::Ipv4UdpPacketCodec::encode(datagram);
@@ -388,15 +464,41 @@ void StreamController::loop() {
             }
             if (!send_gvsp(packet)) sentAll = false;
             std::uint32_t packetId = 1;
+            // 组包回调只建一次，避免每包构造 std::function 造成的堆分配。
+            const std::byte* chunkBase = nullptr;
+            std::size_t chunkSize = 0;
+            std::uint32_t chunkPacketId = 0;
+            const std::function<std::size_t(std::span<std::byte>)> fillPacket =
+                [&](std::span<std::byte> buffer) -> std::size_t {
+                    const auto gvspSize = protocol::GvspCodec::payload_into(
+                        buffer.data() + 28, blockId, chunkPacketId,
+                        std::span<const std::byte>(chunkBase, chunkSize));
+                    return protocol::Ipv4UdpPacketCodec::write_header(
+                        buffer.data(), config.ip.host_value(), destinationAddress, kCameraGvspPort, port, gvspSize);
+                };
+            const std::function<bool()> keepSending = [this] { return !running_.load(); };
             for (std::size_t offset = 0; sentAll && offset < totalBytes; offset += payloadCapacity, ++packetId) {
                 if (!running_) {
                     sentAll = false;
                     break;
                 }
                 const auto count = std::min<std::size_t>(payloadCapacity, totalBytes - offset);
-                packet = protocol::GvspCodec::payload(0, blockId, packetId,
-                    std::span<const std::byte>(frame->bytes.data() + offset, count), offset + count == totalBytes);
-                if (!send_gvsp(packet)) {
+                if (bytesPerSecond > 0) {
+                    const auto due = frameStart + std::chrono::nanoseconds(
+                        static_cast<std::int64_t>((offset + count) * 1000000000ull / static_cast<std::uint64_t>(bytesPerSecond)));
+#ifdef _WIN32
+                    wait_until_deadline(due, running_, frameTimer);
+#else
+                    wait_until_deadline(due, running_);
+#endif
+                }
+                // 原地组包：GVSP 头写在 IP 头之后，负载直接拷入发送缓冲，IP/UDP 头最后回填。
+                const auto packetSize = static_cast<std::uint32_t>(36 + count);
+                chunkBase = payloadBase + offset;
+                chunkSize = count;
+                chunkPacketId = packetId;
+                const bool sent = peer_.send_with(packetSize, fillPacket, keepSending, sendError);
+                if (!sent) {
                     sentAll = false;
                     break;
                 }
@@ -406,6 +508,10 @@ void StreamController::loop() {
                 packet = protocol::GvspCodec::trailer(0, blockId, packetId, config.height);
                 sentAll = send_gvsp(packet);
             }
+            if (!running_) {
+                // 用户停止造成的发送中断不是异常：不计丢帧、不记 ERROR。
+                break;
+            }
             if (sentAll) {
                 ++frames_;
             } else {
@@ -413,6 +519,22 @@ void StreamController::loop() {
                 if (!sendError.empty()) {
                     log_stream("ERROR", "send", "camera=" + config.id + " destination=" + destination + ":" +
                         std::to_string(port) + " " + sendError);
+                }
+            }
+            // 每 5 秒输出一次 INFO 帧率统计，供验收取证。
+            {
+                static thread_local auto lastStats = std::chrono::steady_clock::now();
+                static thread_local std::uint64_t lastFrames = 0;
+                const auto statsNow = std::chrono::steady_clock::now();
+                const auto sinceStats = statsNow - lastStats;
+                if (sinceStats >= std::chrono::seconds(5)) {
+                    const auto current = frames_.load();
+                    const auto seconds = std::chrono::duration<double>(sinceStats).count();
+                    log_stream("INFO", "stats", "camera=" + config.id + " 帧率=" +
+                        std::to_string(static_cast<int>((current - lastFrames) / seconds)) + "fps 总帧=" +
+                        std::to_string(current) + " 丢帧=" + std::to_string(dropped_.load()));
+                    lastStats = statsNow;
+                    lastFrames = current;
                 }
             }
 
@@ -441,12 +563,34 @@ void StreamController::loop() {
                 running_ = false;
                 break;
             }
-            // 线阵按「行数 ÷ 行频」得到整帧间隔，面阵仍按帧率。
+            // 线阵按「行数 ÷ 行频」得到整帧间隔，面阵仍按帧率。间隔用纳秒计算，避免整数微秒累积漂移。
             const auto rate = std::max<std::uint32_t>(1, config.frameRate);
-            const auto interval = config.sensorType == core::SensorType::Line
-                ? std::chrono::microseconds(static_cast<std::int64_t>(1000000ull * std::max(1u, config.height) / rate))
-                : std::chrono::microseconds(static_cast<std::int64_t>(1000000ull / rate));
-            std::this_thread::sleep_for(interval);
+            const auto intervalNs = config.sensorType == core::SensorType::Line
+                ? std::chrono::nanoseconds(1000000000ll * std::max(1u, config.height) / rate)
+                : std::chrono::nanoseconds(1000000000ll / rate);
+            const auto scheduleNow = std::chrono::steady_clock::now();
+            if (!scheduleAnchored) {
+                nextDeadline = scheduleNow + intervalNs;
+                scheduleAnchored = true;
+            } else {
+                nextDeadline += intervalNs;
+                // 落后超过一个完整间隔说明追不上目标：重新锚定，不补帧也不加速追赶。
+                const auto lateness = scheduleNow - nextDeadline;
+                if (lateness > intervalNs) {
+                    nextDeadline = scheduleNow + intervalNs;
+                    if (lastPacingWarn.time_since_epoch().count() == 0 ||
+                        scheduleNow - lastPacingWarn >= std::chrono::seconds(1)) {
+                        log_stream("WARN", "pacing", "camera=" + config.id + " 帧节拍落后，已重新锚定 落后=" +
+                            std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(lateness).count()) + "ms");
+                        lastPacingWarn = scheduleNow;
+                    }
+                }
+            }
+#ifdef _WIN32
+            wait_until_deadline(nextDeadline, running_, frameTimer);
+#else
+            wait_until_deadline(nextDeadline, running_);
+#endif
         }
     } catch (const std::exception& exception) {
         log_stream("ERROR", "worker", "camera=" + registers_.config().id + " exception=" + exception.what());

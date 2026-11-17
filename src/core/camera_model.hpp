@@ -36,6 +36,11 @@ struct Ipv4Address {
 
 enum class SensorType { Area, Line };
 
+// 单帧内存上限：产品上限 8192×8192 RGB8 为 192 MiB，留出余量取 1024 MiB。
+inline constexpr std::uint64_t kMaxFrameBytes = 1024ull * 1024 * 1024;
+// 产品分辨率上限：8192 是 INOMV 在 1444 字节包下可靠接收的边界（9K 已开始整帧丢弃）。
+inline constexpr std::uint32_t kMaxImageDimension = 8192;
+
 struct CameraConfig {
     // id 是相机库的稳定键（文件名），不面向用户；name 是列表显示名。
     std::string id{"cam1"};

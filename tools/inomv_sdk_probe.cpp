@@ -9,6 +9,8 @@
 #include "INOMVSDK/InovApi.h"
 
 #include <cstdio>
+#include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <cstring>
 #include <string>
@@ -71,6 +73,11 @@ int main() {
         config.imageSource = "file";
         config.imagePath.assign(utf8.begin(), utf8.end());
     }
+    // 诊断用：按环境变量选择像素格式，用于彩色/黑白分辨率扫描。
+    if (const wchar_t* format = _wgetenv(L"CAMERA_EMULATOR_PROBE_FORMAT"); format != nullptr && *format != L'\0') {
+        const std::wstring text(format);
+        if (text == L"RGB8" || text == L"rgb8") config.pixelFormat = camera::core::PixelFormat::RGB8;
+    }
 
     camera::engine::EngineFacade engine;
     std::string error;
@@ -105,6 +112,26 @@ int main() {
         (void)registers->write_u32(camera::core::addresses::kAcquisitionMode, 0);
     }
     std::fflush(stdout);
+
+    // 帧率覆盖必须在最终启动之后写入，否则会被用户参数集恢复覆盖；只用于诊断测量。
+    if (const wchar_t* fpsText = _wgetenv(L"CAMERA_EMULATOR_PROBE_FPS"); fpsText != nullptr && *fpsText != L'\0') {
+        if (auto* registers = engine.registers()) {
+            const auto fps = static_cast<std::uint32_t>(_wtoi(fpsText));
+            const bool fpsWritten = registers->write_u32(camera::core::addresses::kFramePeriod, fps);
+            std::printf("fps-override=%u written=%d\n", fps, fpsWritten ? 1 : 0);
+            std::fflush(stdout);
+        }
+    }
+    // 包间延迟（GevSCPD，微秒）：用于把发送速率压到客户端能稳定接收的水平。
+    if (const wchar_t* delayText = _wgetenv(L"CAMERA_EMULATOR_PROBE_PACKET_DELAY");
+        delayText != nullptr && *delayText != L'\0') {
+        if (auto* registers = engine.registers()) {
+            const auto delay = static_cast<std::uint32_t>(_wtoi(delayText));
+            const bool delayWritten = registers->write_u32(camera::core::addresses::kStreamPacketDelay, delay);
+            std::printf("packet-delay=%u written=%d\n", delay, delayWritten ? 1 : 0);
+            std::fflush(stdout);
+        }
+    }
 
     int exitCode = 0;
     INOV_Status status = INOV_Initialize(INOV_PRODUCT_SERIES_HC | INOV_PRODUCT_SERIES_FG_HC);
@@ -188,11 +215,34 @@ int main() {
                     deviceHandle = byId;
                 }
             }
+            // 诊断用：客户端自己设置包长，验证 SDK 是否接受并使用更大的包。
+            if (const wchar_t* setPacket = _wgetenv(L"CAMERA_EMULATOR_PROBE_SET_PACKET");
+                setPacket != nullptr && *setPacket != L'\0') {
+                const auto value = static_cast<int64_t>(_wtoi(setPacket));
+                const auto setStatus = INOV_SetFeatureIntValue(deviceHandle, "GevSCPSPacketSize", value);
+                std::printf("client-set-packet=%lld status=0x%08X\n", static_cast<long long>(value),
+                            static_cast<unsigned>(setStatus));
+                std::fflush(stdout);
+            }
             INOV_DS_HANDLE stream = nullptr;
             if (!step("INOV_OpenStream", INOV_OpenStream(deviceHandle, 0, &stream))) {
                 INOV_CloseDevice(deviceHandle);
                 exitCode = 11;
                 break;
+            }
+            {
+                INOV_STREAM_INFO streamInfo{};
+                if (INOV_GetStreamInfo(stream, &streamInfo) == INOV_STATUS_SUCCESS) {
+                    std::printf("stream-info payload=%llu\n", static_cast<unsigned long long>(streamInfo.nPayloadSize));
+                    std::fflush(stdout);
+                }
+            }
+            if (const wchar_t* buffersText = _wgetenv(L"CAMERA_EMULATOR_PROBE_BUFFERS");
+                buffersText != nullptr && *buffersText != L'\0') {
+                const auto buffers = static_cast<std::uint32_t>(_wtoi(buffersText));
+                const auto bufferStatus = INOV_SetBufferNum(stream, buffers);
+                std::printf("set-buffers=%u status=0x%08X\n", buffers, static_cast<unsigned>(bufferStatus));
+                std::fflush(stdout);
             }
             if (!step("INOV_StartAcquisition",
                       INOV_StartAcquisition(stream, INOV_ACQUISITION_STRATEGY_LATEST_ONLY))) {
@@ -202,18 +252,82 @@ int main() {
                 break;
             }
             INOV_FRAME_INFO frame{};
-            if (!step("INOV_GetOneFrameTimeout", INOV_GetOneFrameTimeout(stream, &frame, 5000))) {
+            // 诊断用：客户端协商包长后，由相机侧强制改成指定值，验证客户端能否接收更大的包。
+            if (const wchar_t* forced = _wgetenv(L"CAMERA_EMULATOR_PROBE_FORCE_PACKET_SIZE");
+                forced != nullptr && *forced != L'\0') {
+                if (auto* registers = engine.registers()) {
+                    const auto size = static_cast<std::uint32_t>(_wtoi(forced));
+                    const bool written = registers->write_u32(camera::core::addresses::kStreamPacketSize, size);
+                    std::printf("packet-size-force=%u written=%d\n", size, written ? 1 : 0);
+                    std::fflush(stdout);
+                }
+            }
+            // 大图验收用：设 CAMERA_EMULATOR_PROBE_SECONDS>0 时持续取帧并统计，默认仍只取一帧。
+            int seconds = 0;
+            if (const wchar_t* secondsText = _wgetenv(L"CAMERA_EMULATOR_PROBE_SECONDS"); secondsText != nullptr) {
+                seconds = _wtoi(secondsText);
+            }
+            std::uint64_t frames = 0;
+            std::uint64_t incomplete = 0;
+            // 预热：适配器刚创建时 SDK 需要几秒才稳定出帧，这段时间不计入统计。
+            int warmupSeconds = 0;
+            if (const wchar_t* warmupText = _wgetenv(L"CAMERA_EMULATOR_PROBE_WARMUP_SECONDS");
+                warmupText != nullptr && *warmupText != L'\0') {
+                warmupSeconds = _wtoi(warmupText);
+            }
+            if (warmupSeconds > 0) {
+                std::this_thread::sleep_for(std::chrono::seconds(warmupSeconds));
+                std::printf("warmup-done=%d\n", warmupSeconds);
+                std::fflush(stdout);
+            }
+            // 超大帧装配可能超过默认 5 秒；超时会丢弃装配中的整帧，因此允许放宽单次取帧超时。
+            std::uint64_t frameTimeoutMs = 5000;
+            if (const wchar_t* timeoutText = _wgetenv(L"CAMERA_EMULATOR_PROBE_FRAME_TIMEOUT_MS");
+                timeoutText != nullptr && *timeoutText != L'\0') {
+                frameTimeoutMs = static_cast<std::uint64_t>(_wtoi(timeoutText));
+            }
+            const auto started = std::chrono::steady_clock::now();
+            for (;;) {
+                const auto frameStatus = INOV_GetOneFrameTimeout(stream, &frame, frameTimeoutMs);
+                if (frameStatus != INOV_STATUS_SUCCESS) {
+                    // 超大帧组装时间可能超过单次超时：只要还在时间预算内就继续等，不算失败。
+                    const double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+                    if (seconds > 0 && waited < seconds) {
+                        std::printf("retry reason=0x%08X elapsed=%.1f\n", static_cast<unsigned>(frameStatus), waited);
+                        std::fflush(stdout);
+                        continue;
+                    }
+                    step("INOV_GetOneFrameTimeout", frameStatus);
+                    exitCode = 13;
+                    break;
+                }
+                ++frames;
+                if (frame.nFrameStatus != 0) ++incomplete;
+                std::printf("frame id=%llu status=%d size=%u geometry=%ux%u\n",
+                            static_cast<unsigned long long>(frame.nFrameID), frame.nFrameStatus, frame.nBufSize,
+                            frame.nWidth, frame.nHeight);
+                std::fflush(stdout);
+                INOV_ReleaseOneFrame(stream, frame.hBufHandle);
+                const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+                if (seconds <= 0 || elapsed >= seconds) {
+                    std::printf("probe-summary frames=%llu incomplete=%llu seconds=%.1f fps=%.2f\n",
+                                static_cast<unsigned long long>(frames),
+                                static_cast<unsigned long long>(incomplete), elapsed,
+                                elapsed > 0 ? frames / elapsed : 0.0);
+                    std::fflush(stdout);
+                    camera::infra::Logging::write(spdlog::level::info, "InomvProbe", "summary",
+                                                  "frames=" + std::to_string(frames) +
+                                                  " incomplete=" + std::to_string(incomplete) + " elapsed-s=" +
+                                                  std::to_string(static_cast<int>(elapsed)));
+                    break;
+                }
+            }
+            if (exitCode != 0) {
                 INOV_StopAcquisition(stream);
                 INOV_CloseStream(stream);
                 INOV_CloseDevice(deviceHandle);
-                exitCode = 13;
                 break;
             }
-            std::printf("frame id=%llu status=%d size=%u geometry=%ux%u\n",
-                        static_cast<unsigned long long>(frame.nFrameID), frame.nFrameStatus, frame.nBufSize,
-                        frame.nWidth, frame.nHeight);
-            std::fflush(stdout);
-            INOV_ReleaseOneFrame(stream, frame.hBufHandle);
             INOV_StopAcquisition(stream);
             INOV_CloseStream(stream);
             INOV_CloseDevice(deviceHandle);

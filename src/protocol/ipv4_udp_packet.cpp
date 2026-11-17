@@ -17,12 +17,12 @@ std::uint32_t read_be32(std::span<const std::byte> bytes, std::size_t offset) {
            static_cast<std::uint32_t>(bytes[offset + 3]);
 }
 
-void write_be16(std::vector<std::byte>& bytes, std::size_t offset, std::uint16_t value) {
+void write_be16(std::byte* bytes, std::size_t offset, std::uint16_t value) {
     bytes[offset] = static_cast<std::byte>(value >> 8);
     bytes[offset + 1] = static_cast<std::byte>(value);
 }
 
-void write_be32(std::vector<std::byte>& bytes, std::size_t offset, std::uint32_t value) {
+void write_be32(std::byte* bytes, std::size_t offset, std::uint32_t value) {
     bytes[offset] = static_cast<std::byte>(value >> 24);
     bytes[offset + 1] = static_cast<std::byte>(value >> 16);
     bytes[offset + 2] = static_cast<std::byte>(value >> 8);
@@ -64,18 +64,33 @@ std::vector<std::byte> Ipv4UdpPacketCodec::encode(const Ipv4UdpDatagram& datagra
     const auto udpLength = datagram.payload.size() + 8;
     if (udpLength > std::numeric_limits<std::uint16_t>::max() - 20) return {};
     std::vector<std::byte> packet(20 + udpLength);
-    packet[0] = std::byte{0x45};
-    packet[8] = std::byte{64};
-    packet[9] = std::byte{17};
-    write_be16(packet, 2, static_cast<std::uint16_t>(packet.size()));
-    write_be32(packet, 12, datagram.sourceAddress);
-    write_be32(packet, 16, datagram.destinationAddress);
-    write_be16(packet, 20, datagram.sourcePort);
-    write_be16(packet, 22, datagram.destinationPort);
-    write_be16(packet, 24, static_cast<std::uint16_t>(udpLength));
+    write_header(packet.data(), datagram.sourceAddress, datagram.destinationAddress, datagram.sourcePort,
+                 datagram.destinationPort, datagram.payload.size());
     std::copy(datagram.payload.begin(), datagram.payload.end(), packet.begin() + 28);
-    write_be16(packet, 10, checksum(std::span<const std::byte>(packet.data(), 20)));
     return packet;
+}
+
+std::size_t Ipv4UdpPacketCodec::write_header(std::byte* out, std::uint32_t sourceAddress,
+                                             std::uint32_t destinationAddress, std::uint16_t sourcePort,
+                                             std::uint16_t destinationPort, std::size_t payloadSize) {
+    const auto udpLength = payloadSize + 8;
+    if (udpLength + 20 > std::numeric_limits<std::uint16_t>::max()) return 0;
+    out[0] = std::byte{0x45};
+    out[1] = std::byte{0};
+    write_be16(out, 2, static_cast<std::uint16_t>(20 + udpLength));
+    write_be16(out, 4, 0);
+    write_be16(out, 6, 0);
+    out[8] = std::byte{64};
+    out[9] = std::byte{17};
+    write_be32(out, 12, sourceAddress);
+    write_be32(out, 16, destinationAddress);
+    write_be16(out, 20, sourcePort);
+    write_be16(out, 22, destinationPort);
+    write_be16(out, 24, static_cast<std::uint16_t>(udpLength));
+    write_be16(out, 26, 0); // UDP 校验和关闭，与本机回环客户端兼容
+    write_be16(out, 10, 0); // 校验和字段必须先清零再计算，发送缓冲里是残留数据
+    write_be16(out, 10, checksum(std::span<const std::byte>(out, 20)));
+    return 20 + udpLength;
 }
 
 } // namespace camera::protocol

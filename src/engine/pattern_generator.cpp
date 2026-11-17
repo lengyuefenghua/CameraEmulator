@@ -4,7 +4,7 @@
 
 namespace camera::engine {
 namespace {
-constexpr std::uint64_t kFrameMemoryLimit = 128ull * 1024 * 1024;
+constexpr std::uint64_t kFrameMemoryLimit = core::kMaxFrameBytes;
 
 bool is_bayer(core::PixelFormat format) {
     return format == core::PixelFormat::BayerGR8 || format == core::PixelFormat::BayerRG8 ||

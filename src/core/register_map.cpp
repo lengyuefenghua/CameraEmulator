@@ -98,8 +98,8 @@ RegisterMap::RegisterMap(CameraConfig config) : config_(std::move(config)) {
     sensorWidth_ = lineScan ? 1u : (config_.sensorWidth != 0 ? config_.sensorWidth : config_.width);
     sensorHeight_ = lineScan ? config_.width
                              : (config_.sensorHeight != 0 ? config_.sensorHeight : config_.height);
-    roiWidthMax_ = lineScan ? 16384u : sensorWidth_;
-    roiHeightMax_ = lineScan ? 16384u : sensorHeight_;
+    roiWidthMax_ = lineScan ? kMaxImageDimension : sensorWidth_;
+    roiHeightMax_ = lineScan ? kMaxImageDimension : sensorHeight_;
     // XML 只能在构造时给一次快照：Offset 给满量程（RoI 上限减 1），真实可写范围由 write_u32 按当前 RoI 动态判定。
     const auto offsetXMax = roiWidthMax_ > 0 ? roiWidthMax_ - 1 : 0;
     const auto offsetYMax = roiHeightMax_ > 0 ? roiHeightMax_ - 1 : 0;
@@ -117,9 +117,9 @@ RegisterMap::RegisterMap(CameraConfig config) : config_(std::move(config)) {
     add_string("DeviceID", kSerial, 16, config_.serial, "DeviceID");
     add_string("UserDefinedName", kUserName, 16, config_.name);
     add_scalar("SensorHeightRegister", kSensorHeight, sensorHeight_, RegisterAccess::ReadOnly,
-               "SensorHeight", FeatureKind::Integer, 1, 16384);
+               "SensorHeight", FeatureKind::Integer, 1, kMaxImageDimension);
     add_scalar("SensorWidthRegister", kSensorWidth, sensorWidth_, RegisterAccess::ReadOnly,
-               "SensorWidth", FeatureKind::Integer, 1, 16384);
+               "SensorWidth", FeatureKind::Integer, 1, kMaxImageDimension);
     add_scalar("OffsetXRegister", addresses::kOffsetX, 0, RegisterAccess::ReadWrite,
                "OffsetX", FeatureKind::Integer, 0, offsetXMax);
     add_scalar("OffsetYRegister", addresses::kOffsetY, 0, RegisterAccess::ReadWrite,
@@ -138,7 +138,8 @@ RegisterMap::RegisterMap(CameraConfig config) : config_(std::move(config)) {
     add_scalar("PayloadSizeRegister", kPayloadSize,
                static_cast<std::uint32_t>(config_.width) * config_.height *
                    (config_.pixelFormat == PixelFormat::RGB8 ? 3u : 1u),
-               RegisterAccess::ReadOnly, "PayloadSize", FeatureKind::Integer, 0, 0x08000000);
+               RegisterAccess::ReadOnly, "PayloadSize", FeatureKind::Integer, 0,
+               static_cast<std::uint32_t>(kMaxFrameBytes));
     add_scalar("UserSetSelectorRegister", kUserSetSelector, 0, RegisterAccess::ReadWrite,
                "UserSetSelector", FeatureKind::Enumeration, 0, 1, {{"Default", 0}, {"UserSet1", 1}});
     add_scalar("UserSetDefaultRegister", kUserSetDefault, 0, RegisterAccess::ReadWrite,

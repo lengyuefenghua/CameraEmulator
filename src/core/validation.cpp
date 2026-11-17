@@ -25,8 +25,9 @@ ValidationResult validate(const CameraConfig& config) {
     if (config.httpPort == 0 || config.gvspPort == 0 || config.httpPort == config.gvspPort) {
         result.errors.emplace_back("HTTP 与 GVSP 端口必须为不同的有效端口");
     }
-    if (config.width == 0 || config.height == 0 || config.width > 16384 || config.height > 16384) {
-        result.errors.emplace_back("图像宽高必须在 1 到 16384 之间");
+    if (config.width == 0 || config.height == 0 || config.width > kMaxImageDimension ||
+        config.height > kMaxImageDimension) {
+        result.errors.emplace_back("图像宽高必须在 1 到 " + std::to_string(kMaxImageDimension) + " 之间");
     }
     if (config.sensorType == SensorType::Line) {
         if (config.sensorWidth != 1) {
