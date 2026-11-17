@@ -345,15 +345,9 @@ void MainWindow::buildUi() {
 
     connect(editor_, &PropertyEditor::configEdited, this, [this](const core::CameraConfig& edited) {
         if (running_) {
-            // 运行中只允许改显示名；其余字段由写特征路径同步。
-            auto next = activeConfig_;
-            next.name = edited.name;
-            if (!saveConfigChecked(next)) {
-                QTimer::singleShot(0, this, [this] { editor_->setConfig(activeConfig_, true); });
-                return;
-            }
-            activeConfig_ = next;
-            refreshCameras(false);
+            camera::infra::Logging::write(spdlog::level::warn, "MainWindow", "config-edit",
+                                          "运行中拒绝修改相机配置 camera=" + edited.id);
+            QTimer::singleShot(0, this, [this] { editor_->setConfig(activeConfig_, true); });
             return;
         }
         const auto validation = core::validate(edited);
@@ -368,6 +362,17 @@ void MainWindow::buildUi() {
         if (!saveConfigChecked(edited)) {
             QTimer::singleShot(0, this, [this] { editor_->setConfig(activeConfig_, false); });
             return;
+        }
+        if (edited.sensorWidth != activeConfig_.sensorWidth || edited.sensorHeight != activeConfig_.sensorHeight) {
+            const auto sensorWidth = edited.sensorWidth != 0 ? edited.sensorWidth : edited.width;
+            const auto sensorHeight = edited.sensorHeight != 0 ? edited.sensorHeight : edited.height;
+            camera::infra::Logging::write(
+                spdlog::level::info, "MainWindow", "sensor-size",
+                "传感器尺寸默认值已保存 camera=" + edited.id + " width=" + std::to_string(sensorWidth) +
+                    " height=" + std::to_string(sensorHeight));
+        } else {
+            camera::infra::Logging::write(spdlog::level::info, "MainWindow", "config-edit",
+                                          "相机定义或客户端默认值已保存 camera=" + edited.id);
         }
         activeConfig_ = edited;
         refreshCameras(false);
@@ -386,8 +391,6 @@ void MainWindow::buildUi() {
                     });
                     return;
                 }
-                activeConfig_ = engineClient_.backend().config();
-                saveConfig(activeConfig_, false);
                 updateSelectionUi();
             });
     connect(editor_, &PropertyEditor::message, this, [this](const QString& text, bool error) {

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -89,6 +90,13 @@ std::vector<EnumEntry> acquisition_modes() {
 std::vector<EnumEntry> on_off() { return {{"Off", 0}, {"On", 1}}; }
 
 std::vector<EnumEntry> auto_modes() { return {{"Off", 0}, {"Once", 1}, {"Continuous", 2}}; }
+
+bool has_config_default(std::string_view name) {
+    return name == "Width" || name == "Height" || name == "PixelFormat" ||
+           name == "AcquisitionFrameRate" || name == "AcquisitionLineRate" ||
+           name == "GevSCPHostPort" || name == "GevSCPSPacketSize" || name == "GevSCPD" ||
+           name == "GevHeartbeatTimeout";
+}
 
 } // namespace
 
@@ -243,6 +251,24 @@ RegisterMap::RegisterMap(CameraConfig config) : config_(std::move(config)) {
     } else {
         add_scalar("AcquisitionFrameRateRegister", kFramePeriod, config_.frameRate,
                    RegisterAccess::ReadWrite, "AcquisitionFrameRate", FeatureKind::Integer, 1, 240);
+    }
+
+    // 偏移依赖当前 RoI，先应用其它默认值，再应用偏移。
+    for (int pass = 0; pass < 2; ++pass) {
+        for (const auto& [name, value] : config_.clientParameterDefaults) {
+            const bool isOffset = name == "OffsetX" || name == "OffsetY";
+            if (isOffset != (pass == 1) || has_config_default(name)) continue;
+            const auto feature = std::find_if(features_.begin(), features_.end(), [&name](const auto& item) {
+                return item.name == name && item.access == RegisterAccess::ReadWrite &&
+                       item.kind != FeatureKind::Command && item.length == 4;
+            });
+            if (feature != features_.end()) static_cast<void>(write_u32(feature->address, value));
+        }
+    }
+    for (auto& feature : features_) {
+        if (feature.access == RegisterAccess::ReadWrite && feature.kind != FeatureKind::Command) {
+            if (const auto value = read_u32(feature.address)) feature.initialValue = *value;
+        }
     }
 }
 
@@ -499,18 +525,45 @@ bool RegisterMap::restore_userset(std::string_view json, std::string& error) {
         error = "user set contains no known features";
         return false;
     }
-    // 先归零偏移再写几何与其它特性，最后写偏移：偏移与 RoI 联动，顺序反了会被几何检查拒绝。
+    const auto pending_value = [&pending](std::uint32_t address, std::uint32_t fallback) {
+        const auto it = std::find_if(pending.begin(), pending.end(), [address](const auto& value) {
+            return value.address == address;
+        });
+        return it == pending.end() ? fallback : it->value;
+    };
+    const auto width = std::clamp(pending_value(addresses::kWidth, config_.width), 1u, roiWidthMax_);
+    const auto height = std::clamp(pending_value(addresses::kHeight, config_.height), 1u, roiHeightMax_);
+    const auto offsetX = std::min(pending_value(addresses::kOffsetX, read_u32(addresses::kOffsetX).value_or(0)),
+                                  roiWidthMax_ - width);
+    const auto offsetY = std::min(pending_value(addresses::kOffsetY, read_u32(addresses::kOffsetY).value_or(0)),
+                                  roiHeightMax_ - height);
+    for (const auto& entry : pending) {
+        if (entry.address == addresses::kWidth || entry.address == addresses::kHeight ||
+            entry.address == addresses::kOffsetX || entry.address == addresses::kOffsetY) continue;
+        const auto feature = std::find_if(features_.begin(), features_.end(), [&entry](const auto& value) {
+            return value.address == entry.address;
+        });
+        if (feature == features_.end() || entry.value < feature->minimum || entry.value > feature->maximum) {
+            error = "user set value rejected for " + entry.name;
+            return false;
+        }
+    }
+
+    // 几何恢复先清偏移，再写入钳制后的尺寸与偏移，避免顺序触发越界拒绝。
     (void)write_u32(addresses::kOffsetX, 0);
     (void)write_u32(addresses::kOffsetY, 0);
-    for (int pass = 0; pass < 2; ++pass) {
-        for (const auto& entry : pending) {
-            const bool isOffset = entry.address == addresses::kOffsetX || entry.address == addresses::kOffsetY;
-            if (isOffset != (pass == 1)) continue;
-            if (!write_u32(entry.address, entry.value)) {
-                error = "user set value rejected for " + entry.name;
-                return false;
-            }
+    for (const auto& entry : pending) {
+        if (entry.address == addresses::kWidth || entry.address == addresses::kHeight ||
+            entry.address == addresses::kOffsetX || entry.address == addresses::kOffsetY) continue;
+        if (!write_u32(entry.address, entry.value)) {
+            error = "user set value rejected for " + entry.name;
+            return false;
         }
+    }
+    if (!write_u32(addresses::kWidth, width) || !write_u32(addresses::kHeight, height) ||
+        !write_u32(addresses::kOffsetX, offsetX) || !write_u32(addresses::kOffsetY, offsetY)) {
+        error = "user set geometry rejected";
+        return false;
     }
     return true;
 }

@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string_view>
 #include <string>
 
@@ -74,6 +75,8 @@ struct CameraConfig {
     bool builtinColor{false};
     // 本地图是否在启动时一次性解码进内存（目录预载上限 512MB）。
     bool imageCache{true};
+    // 仅存储未由上方强类型字段承载的客户端默认特征值。
+    std::map<std::string, std::uint32_t> clientParameterDefaults;
 };
 
 enum class RuntimeState { Stopped, Initializing, Running, Error };

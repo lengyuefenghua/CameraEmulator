@@ -81,3 +81,9 @@ EXE 同级 `cameras` 目录内 `<稳定键>.json` 的集合，是界面上虚拟
 
 ## 相机端地址
 配置 JSON 中声明、只在 Wintun L3 peer 报文内使用的远端 IPv4；GVCP Discovery、XML URL 和 GVSP 源均使用该地址。Avoid: 让 Windows 对该地址直接 Winsock bind。
+
+## 客户端参数默认值
+相机配置文件中保存、在客户端尚未覆盖时用于可写 GenICam 特征的初始值。Avoid: 把客户端运行时写入等同于默认值变更。
+
+## UserSet1
+客户端显式保存的参数配方，启动时覆盖相机配置文件中的客户端参数默认值。Avoid: 将 UserSetSave 当作相机定义参数的保存入口。

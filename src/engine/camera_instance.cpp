@@ -50,7 +50,9 @@ constexpr std::wstring_view kFirewallRuleName = L"CameraEmulator GVSP";
 
 // 本地图像源：传感器尺寸和输出 RoI 都跟随图像本身，整幅送出而不是裁掉左上角一块。
 core::CameraConfig adopt_image_geometry(core::CameraConfig config) {
-    if ((config.sensorWidth != 0 && config.sensorHeight != 0) || config.imagePath.empty()) return config;
+    const bool localSource = config.imageSource == "file" ||
+                             (config.imageSource.empty() && !config.imagePath.empty());
+    if (!localSource || config.imagePath.empty()) return config;
     std::error_code ignored;
     const std::filesystem::path path = core::path_from_utf8(config.imagePath);
     std::uint32_t width = 0;
@@ -140,24 +142,50 @@ bool CameraInstance::start(std::string& error) {
     const auto usersetPath = application_directory() / "virtual-cameras" / (config.id + ".userset.json");
     registers_.set_userset_handler([this, usersetPath](bool save, std::string& handlerError) {
         if (save) {
-            return write_text_atomic(usersetPath, registers_.capture_userset(), handlerError);
+            if (!write_text_atomic(usersetPath, registers_.capture_userset(), handlerError)) {
+                log("ERROR", "userset-save",
+                    "参数集保存失败 camera=" + registers_.config().id + " reason=" + handlerError);
+                return false;
+            }
+            log("INFO", "userset-save",
+                "参数集已保存 camera=" + registers_.config().id + " path=" + usersetPath.string());
+            return true;
         }
         std::ifstream stream(usersetPath, std::ios::binary);
         if (!stream) {
             handlerError = "参数集文件不存在：" + usersetPath.string();
+            log("WARN", "userset-load",
+                "参数集加载失败 camera=" + registers_.config().id + " reason=" + handlerError);
             return false;
         }
         const std::string content((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
-        return registers_.restore_userset(content, handlerError);
+        if (!registers_.restore_userset(content, handlerError)) {
+            log("WARN", "userset-load",
+                "参数集加载失败 camera=" + registers_.config().id + " reason=" + handlerError);
+            return false;
+        }
+        log("INFO", "userset-load",
+            "参数集已应用 camera=" + registers_.config().id +
+                " width=" + std::to_string(registers_.read_u32(core::addresses::kWidth).value_or(0)) +
+                " height=" + std::to_string(registers_.read_u32(core::addresses::kHeight).value_or(0)) +
+                " offsetX=" + std::to_string(registers_.read_u32(core::addresses::kOffsetX).value_or(0)) +
+                " offsetY=" + std::to_string(registers_.read_u32(core::addresses::kOffsetY).value_or(0)));
+        return true;
     });
     if (std::filesystem::exists(usersetPath)) {
         std::ifstream stream(usersetPath, std::ios::binary);
         const std::string content((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
         std::string usersetError;
         if (registers_.restore_userset(content, usersetError)) {
-            log("INFO", "userset-load", "camera=" + config.id + " path=" + usersetPath.string());
+            log("INFO", "userset-load",
+                "参数集已加载 camera=" + config.id + " path=" + usersetPath.string() +
+                    " width=" + std::to_string(registers_.read_u32(core::addresses::kWidth).value_or(0)) +
+                    " height=" + std::to_string(registers_.read_u32(core::addresses::kHeight).value_or(0)) +
+                    " offsetX=" + std::to_string(registers_.read_u32(core::addresses::kOffsetX).value_or(0)) +
+                    " offsetY=" + std::to_string(registers_.read_u32(core::addresses::kOffsetY).value_or(0)));
         } else {
-            log("WARN", "userset-load", "camera=" + config.id + " path=" + usersetPath.string() + " " + usersetError);
+            log("WARN", "userset-load",
+                "参数集加载失败 camera=" + config.id + " path=" + usersetPath.string() + " " + usersetError);
         }
     }
 

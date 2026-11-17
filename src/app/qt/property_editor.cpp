@@ -2,6 +2,7 @@
 
 
 #include "core/config_json.hpp"
+#include "core/register_addresses.hpp"
 
 #include <QCheckBox>
 #include <QColor>
@@ -227,7 +228,7 @@ void PropertyEditor::rebuild() {
 
     // ---- 模拟器定义 ----
     auto* device = add_group(definition, QStringLiteral("设备信息"));
-    add_text_row(device, QStringLiteral("显示名称"), QString::fromStdString(config_.name), true,
+    add_text_row(device, QStringLiteral("显示名称"), QString::fromStdString(config_.name), !running_,
                  [this](const QString& text) {
                      auto next = config_;
                      next.name = text.trimmed().toStdString();
@@ -266,10 +267,50 @@ void PropertyEditor::rebuild() {
                      lineScan ? QStringLiteral("线阵 · 创建时定型") : QStringLiteral("面阵 · 创建时定型"));
     add_readonly_row(sensor, QStringLiteral("颜色模式"),
                      config_.pixelFormat == core::PixelFormat::Mono8 ? QStringLiteral("黑白 · 创建时定型")
-                                                                     : QStringLiteral("彩色 · 创建时定型"));
-    add_readonly_row(sensor, QStringLiteral("传感器宽度"), QString::number(lineScan ? 1 : config_.width));
-    add_readonly_row(sensor, lineScan ? QStringLiteral("传感器长度（每行像素）") : QStringLiteral("传感器长度"),
-                     QString::number(lineScan ? config_.width : config_.height));
+                                                                      : QStringLiteral("彩色 · 创建时定型"));
+    const auto sensorWidth = lineScan ? 1u : (config_.sensorWidth != 0 ? config_.sensorWidth : config_.width);
+    const auto sensorHeight = lineScan ? config_.width
+                                       : (config_.sensorHeight != 0 ? config_.sensorHeight : config_.height);
+    if (lineScan) {
+        add_readonly_row(sensor, QStringLiteral("传感器宽度"), QString::number(sensorWidth));
+        add_readonly_row(sensor, QStringLiteral("传感器长度（每行像素）"), QString::number(sensorHeight));
+    } else {
+        const auto editable = !running_ && !is_local_source(config_);
+        const auto add_sensor_size_row = [this, sensor, editable](const QString& label, std::uint32_t value,
+                                                                  bool width) {
+            auto* item = new QTreeWidgetItem(sensor);
+            item->setText(0, label);
+            auto* spin = new QSpinBox(tree_);
+            spin->setRange(1, static_cast<int>(core::kMaxImageDimension));
+            spin->setValue(static_cast<int>(value));
+            spin->setSuffix(QStringLiteral(" px"));
+            spin->setMinimumHeight(26);
+            spin->setEnabled(editable);
+            connect(spin, &QSpinBox::valueChanged, this, [this, width](int changed) {
+                auto next = config_;
+                const auto dimension = static_cast<std::uint32_t>(changed);
+                auto offsetX = map_->read_u32(core::addresses::kOffsetX).value_or(0);
+                auto offsetY = map_->read_u32(core::addresses::kOffsetY).value_or(0);
+                if (width) {
+                    next.sensorWidth = dimension;
+                    next.width = std::min(next.width, dimension);
+                    offsetX = std::min(offsetX, dimension - next.width);
+                } else {
+                    next.sensorHeight = dimension;
+                    next.height = std::min(next.height, dimension);
+                    offsetY = std::min(offsetY, dimension - next.height);
+                }
+                next.clientParameterDefaults["OffsetX"] = offsetX;
+                next.clientParameterDefaults["OffsetY"] = offsetY;
+                config_ = next;
+                map_ = std::make_unique<core::RegisterMap>(config_);
+                emit configEdited(config_);
+            });
+            tree_->setItemWidget(item, 1, spin);
+        };
+        add_sensor_size_row(QStringLiteral("传感器宽度"), sensorWidth, true);
+        add_sensor_size_row(QStringLiteral("传感器长度"), sensorHeight, false);
+    }
 
     auto* network = add_group(definition, QStringLiteral("网络与端口"));
     const auto add_config_row = [this, network](const QString& label, const QString& value,
@@ -442,7 +483,8 @@ void PropertyEditor::addFeatureRow(QTreeWidgetItem* group, const core::FeatureSp
     if (feature.kind == core::FeatureKind::Command) {
         auto* button = new QPushButton(QStringLiteral("执行"), tree_);
         button->setMinimumHeight(26);
-        button->setEnabled(feature.access != core::RegisterAccess::ReadOnly);
+        const auto userSetCommand = feature.name == "UserSetSave" || feature.name == "UserSetLoad";
+        button->setEnabled(!running_ && !userSetCommand && feature.access != core::RegisterAccess::ReadOnly);
         connect(button, &QPushButton::clicked, this, [this, feature] {
             applyFeature(feature, feature.commandValue == 0 ? 1u : feature.commandValue);
         });
@@ -458,6 +500,7 @@ void PropertyEditor::addFeatureRow(QTreeWidgetItem* group, const core::FeatureSp
     }
     if (feature.kind == core::FeatureKind::Enumeration) {
         auto* combo = new QComboBox(tree_);
+        combo->setEnabled(!running_);
         for (const auto& entry : feature.enumEntries) {
             combo->addItem(QString::fromStdString(entry.name), entry.value);
         }
@@ -472,6 +515,7 @@ void PropertyEditor::addFeatureRow(QTreeWidgetItem* group, const core::FeatureSp
     if (feature.kind == core::FeatureKind::Boolean) {
         auto* check = new QCheckBox(tree_);
         check->setMinimumHeight(26);
+        check->setEnabled(!running_);
         check->setChecked(feature.initialValue != 0);
         connect(check, &QCheckBox::toggled, this, [this, feature](bool checked) {
             applyFeature(feature, checked ? 1u : 0u);
@@ -482,6 +526,7 @@ void PropertyEditor::addFeatureRow(QTreeWidgetItem* group, const core::FeatureSp
     }
     auto* spin = new QSpinBox(tree_);
     spin->setMinimumHeight(26);
+    spin->setEnabled(!running_);
     const auto maximum = static_cast<int>(std::min<std::uint32_t>(feature.maximum, 1000000u));
     const auto minimum = std::min(static_cast<int>(feature.minimum), maximum);
     spin->setRange(minimum, maximum);
@@ -549,11 +594,15 @@ bool PropertyEditor::applyFeature(const core::FeatureSpec& feature, std::uint32_
         emit featureWriteRequested(QString::fromStdString(feature.name), value);
         return true;
     }
+    const auto before = core::config_to_json(map_->config());
     if (!map_->write_u32(feature.address, value)) {
         emit message(QStringLiteral("参数写入被拒绝：%1").arg(feature_label(feature.name)), true);
         return false;
     }
-    config_ = map_->config();
+    auto next = map_->config();
+    if (core::config_to_json(next) == before) next.clientParameterDefaults[feature.name] = value;
+    config_ = std::move(next);
+    map_ = std::make_unique<core::RegisterMap>(config_);
     emit configEdited(config_);
     return true;
 }

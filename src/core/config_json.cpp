@@ -5,6 +5,7 @@
 #include <regex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace camera::core {
 namespace {
@@ -99,6 +100,61 @@ std::uint16_t port_field(const std::string& json, const char* name) {
     return static_cast<std::uint16_t>(value);
 }
 
+std::map<std::string, std::uint32_t> optional_uint_map_field(const std::string& json, const char* name) {
+    const std::regex field("\\\"" + std::string(name) + "\\\"\\s*:");
+    auto fieldMatch = std::sregex_iterator(json.begin(), json.end(), field);
+    if (fieldMatch == std::sregex_iterator()) return {};
+    const auto property = *fieldMatch++;
+    if (fieldMatch != std::sregex_iterator()) {
+        throw std::runtime_error(std::string("duplicate field: ") + name);
+    }
+
+    std::map<std::string, std::uint32_t> values;
+    const std::string_view input(json);
+    auto position = static_cast<std::size_t>(property.position() + property.length());
+    const auto skip_space = [&input](std::size_t& index) {
+        while (index < input.size() && std::isspace(static_cast<unsigned char>(input[index]))) ++index;
+    };
+    const auto invalid = [name] {
+        throw std::runtime_error(std::string("invalid field: ") + name);
+    };
+    skip_space(position);
+    if (position >= input.size() || input[position++] != '{') invalid();
+    skip_space(position);
+    if (position < input.size() && input[position] == '}') return values;
+
+    while (position < input.size()) {
+        if (input[position++] != '"') invalid();
+        const auto keyBegin = position;
+        const auto is_letter = [](char value) {
+            return (value >= 'A' && value <= 'Z') || (value >= 'a' && value <= 'z') || value == '_';
+        };
+        const auto is_key_character = [&is_letter](char value) {
+            return is_letter(value) || (value >= '0' && value <= '9');
+        };
+        if (position >= input.size() || !is_letter(input[position])) invalid();
+        while (position < input.size() && is_key_character(input[position])) ++position;
+        if (position >= input.size() || input[position++] != '"') invalid();
+        const auto key = std::string(input.substr(keyBegin, position - keyBegin - 1));
+        skip_space(position);
+        if (position >= input.size() || input[position++] != ':') invalid();
+        skip_space(position);
+
+        const auto valueBegin = position;
+        while (position < input.size() && input[position] >= '0' && input[position] <= '9') ++position;
+        if (valueBegin == position || (position - valueBegin > 1 && input[valueBegin] == '0')) invalid();
+        const auto parsed = std::stoull(std::string(input.substr(valueBegin, position - valueBegin)));
+        if (parsed > 0xffffffffull || !values.emplace(key, static_cast<std::uint32_t>(parsed)).second) invalid();
+
+        skip_space(position);
+        if (position < input.size() && input[position] == '}') return values;
+        if (position >= input.size() || input[position++] != ',') invalid();
+        skip_space(position);
+    }
+    invalid();
+    return {};
+}
+
 void append_string(std::string& out, const char* key, const std::string& value) {
     out += "  \"";
     out += key;
@@ -155,6 +211,15 @@ std::string config_to_json(const CameraConfig& config) {
     append_string(out, "imagePath", config.imagePath);
     append_string(out, "builtinPattern", config.builtinPattern);
     out += config.builtinColor ? "  \"builtinColor\": true,\n" : "  \"builtinColor\": false,\n";
+    if (!config.clientParameterDefaults.empty()) {
+        out += "  \"clientParameterDefaults\": {\n";
+        for (auto it = config.clientParameterDefaults.begin(); it != config.clientParameterDefaults.end(); ++it) {
+            out += "    \"" + it->first + "\": " + std::to_string(it->second);
+            if (std::next(it) != config.clientParameterDefaults.end()) out += ",";
+            out += "\n";
+        }
+        out += "  },\n";
+    }
     out += config.imageCache ? "  \"imageCache\": true\n" : "  \"imageCache\": false\n";
     out += "}\n";
     return out;
@@ -193,6 +258,7 @@ CameraConfig config_from_json(const std::string& json) {
     if (config.builtinPattern.empty()) config.builtinPattern = "gradient";
     config.builtinColor = optional_bool_field(json, "builtinColor", false);
     config.imageCache = optional_bool_field(json, "imageCache", true);
+    config.clientParameterDefaults = optional_uint_map_field(json, "clientParameterDefaults");
     return config;
 }
 

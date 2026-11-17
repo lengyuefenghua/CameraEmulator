@@ -20,7 +20,7 @@ public:
         constexpr unsigned height = 2;
         constexpr std::size_t rowBytes = (width * 3 + 3) & ~std::size_t{3};
         constexpr std::size_t imageBytes = rowBytes * height;
-        std::vector<unsigned char> bitmap(54 + imageBytes, 128);
+        std::vector<unsigned char> bitmap(54 + imageBytes, 0);
         bitmap[0] = 'B';
         bitmap[1] = 'M';
         bitmap[2] = static_cast<unsigned char>(bitmap.size());

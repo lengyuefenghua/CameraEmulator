@@ -1,4 +1,5 @@
 #include "core/camera_model.hpp"
+#include "core/config_json.hpp"
 #include "core/register_addresses.hpp"
 #include "core/register_map.hpp"
 #include "protocol/genicam_xml_generator.hpp"
@@ -34,6 +35,29 @@ std::string element_text(const std::string& line, const std::string& element) {
 }
 
 } // namespace
+
+TEST_CASE("RegisterMap initializes client defaults from camera config", "[RegisterMapContract]") {
+    camera::core::CameraConfig config;
+    config.imageSource = "builtin";
+    config.builtinPattern = "checkerboard";
+    config.builtinColor = false;
+    config.clientParameterDefaults["ExposureTime"] = 18000;
+    config.clientParameterDefaults["TestPattern"] = 3;
+    config.clientParameterDefaults["TestPatternColorMode"] = 1;
+    camera::core::RegisterMap configured(config);
+    REQUIRE(configured.read_u32(camera::core::addresses::kExposureTime) == 18000);
+    REQUIRE(configured.read_u32(camera::core::addresses::kTestPattern) == 3);
+    REQUIRE(configured.read_u32(camera::core::addresses::kTestPatternColor) == 1);
+    REQUIRE(configured.config().builtinPattern == "checkerboard");
+    REQUIRE_FALSE(configured.config().builtinColor);
+
+    config.clientParameterDefaults.clear();
+    const auto legacyConfig = camera::core::config_from_json(camera::core::config_to_json(config));
+    camera::core::RegisterMap legacy(legacyConfig);
+    REQUIRE(legacy.read_u32(camera::core::addresses::kExposureTime) == 10000);
+    REQUIRE(legacy.read_u32(camera::core::addresses::kTestPattern) == 2);
+    REQUIRE(legacy.read_u32(camera::core::addresses::kTestPatternColor) == 0);
+}
 
 // 契约：每个寄存器地址只出现一次；每个 pValue 都指向已声明的节点。
 TEST_CASE("Generated XML keeps one register node per address and valid pValue links", "[RegisterMapContract]") {
@@ -109,6 +133,28 @@ TEST_CASE("User set snapshot restores persisted features", "[RegisterMapContract
     // 解析失败必须一个寄存器都不改（包括先归零偏移这类副作用）。
     REQUIRE(broken.read_u32(camera::core::addresses::kWidth).value_or(0) == 639u);
     REQUIRE(broken.read_u32(camera::core::addresses::kOffsetX).value_or(1) == 0u);
+}
+
+TEST_CASE("User set overrides defaults and clamps geometry", "[RegisterMapContract]") {
+    camera::core::CameraConfig config;
+    config.width = 80;
+    config.height = 70;
+    config.sensorWidth = 100;
+    config.sensorHeight = 100;
+    config.clientParameterDefaults["OffsetX"] = 10;
+    config.clientParameterDefaults["OffsetY"] = 10;
+    camera::core::RegisterMap registers(config);
+
+    std::string error;
+    REQUIRE(registers.restore_userset(
+        R"({"ExposureTime":20000,"Width":120,"Height":110,"OffsetX":20,"OffsetY":25})", error));
+    REQUIRE(registers.read_u32(camera::core::addresses::kExposureTime) == 20000);
+    REQUIRE(registers.read_u32(camera::core::addresses::kWidth) == 100);
+    REQUIRE(registers.read_u32(camera::core::addresses::kHeight) == 100);
+    REQUIRE(registers.read_u32(camera::core::addresses::kOffsetX) == 0);
+    REQUIRE(registers.read_u32(camera::core::addresses::kOffsetY) == 0);
+    REQUIRE(registers.config().width == 100);
+    REQUIRE(registers.config().clientParameterDefaults.at("OffsetX") == 10);
 }
 
 TEST_CASE("Width and Height cannot exceed the sensor area", "[RegisterMapContract]") {
