@@ -1,12 +1,42 @@
+# 构建产物
 .build/
+cmake-build-*/
+out/
+
+# 第三方参考源码与工具链
 .reference/
-.venv/
 .qt/
 .tools/
-*.user
-*.suo
-.vs/
-dist/
+.venv/
 nwintun/
 
+# 分发产物
+dist/
+
+# IDE / 用户配置
+.vs/
+*.user
+*.suo
+.idea/
+
+# 本地代理状态
+.opencode/
 .dsh/lazy/
+
+# 运行时与诊断产物
+logs/
+*.log
+probe-jobs/
+sweep-bmp/
+test-*.bmp
+*.userset.json
+
+# 编译中间文件
+*.obj
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.map
+*.res
+*.tlog

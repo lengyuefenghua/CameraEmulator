@@ -13,11 +13,11 @@ pwsh -File tools/build.ps1 test
 pwsh -File tools/build.ps1 xml-test
 ```
 
-For a lean standalone Release package, run `pwsh -File tools/build.ps1 package`; launch `dist/camera_emulator/camera_emulator.exe`. For development, `pwsh -File tools/build.ps1 run` launches `.build/windows-debug/camera_emulator.exe` with the configured Qt runtime available. The `.build` tree is for build intermediates and developer tools, not distribution.
+For a lean standalone Release package, run `pwsh -File tools/build.ps1 package`; it writes `dist/CameraEmulator-<version>-win-x64.zip` (the staging folder is removed). Unzip it and launch `CameraEmulator.exe`. For development, `pwsh -File tools/build.ps1 run` launches `.build/windows-debug/CameraEmulator.exe` with the configured Qt runtime available. The `.build` tree is for build intermediates and developer tools, not distribution.
 
 ## First use
 
-1. In the deployed directory, create `virtual-cameras` beside `camera_emulator.exe`. Put one schema version 1 JSON file per camera in that directory; see [`virtual-cameras/example-camera.json`](virtual-cameras/example-camera.json). The bundled example intentionally uses a non-existent placeholder and is shown as “不可启动” until its `imagePath` is changed to a real local absolute BMP file or BMP directory.
+1. In the extracted directory, create `virtual-cameras` beside `CameraEmulator.exe`. Put one schema version 1 JSON file per camera in that directory; see [`virtual-cameras/example-camera.json`](virtual-cameras/example-camera.json). The bundled example intentionally uses a non-existent placeholder and is shown as “不可启动” until its `imagePath` is changed to a real local absolute BMP file or BMP directory.
 2. Set `imagePath` to an **absolute** BMP file path, or to an absolute directory containing BMP files. Relative paths are rejected. A BMP file is sent continuously; a directory is scanned non-recursively, ordered by filename, and its BMP files are looped at `frameRate`.
 3. Start the emulator, use **刷新列表**, select a valid profile, then click **启动所选**. Switching profiles stops the currently running camera before starting the selected one. Invalid profiles remain visible as “不可启动”; hover the entry to see the reason. **保存** always writes `virtual-cameras/<id>.json` beside the executable and immediately refreshes/selects it; only **载入** opens a file picker for manual import.
 4. Connect a GigE Vision client to the same host network and discover the camera. Configure the client's stream destination IP and UDP port before AcquisitionStart. XML Preview always shows the program-generated compatible GenICam XML; third-party vendor XML files are neither loaded nor distributed.

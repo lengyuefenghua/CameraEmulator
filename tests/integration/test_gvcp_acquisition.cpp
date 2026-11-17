@@ -1,5 +1,6 @@
 #include "engine/engine_facade.hpp"
 #include "infra/win32/udp_pktinfo_transport.hpp"
+#include "support/test_bitmap.hpp"
 #include "wintun_test_support.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -59,8 +60,8 @@ TEST_CASE("GVCP AcquisitionStart begins a complete GVSP stream", "[GvcpAcquisiti
     config.gvspPort = 18013;
     config.frameRate = 30;
     config.packetSize = 576;
-    config.imagePath = std::filesystem::absolute(
-        std::filesystem::path(CAMERA_TEST_ASSET_DIR) / "test-image.bmp").string();
+    const camera::test::TemporaryBitmap bitmap;
+    config.imagePath = bitmap.path().string();
 
     camera::engine::EngineFacade engine;
     std::string error;

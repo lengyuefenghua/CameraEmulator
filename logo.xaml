@@ -1,0 +1,95 @@
+<Canvas Width="512" Height="512">
+  <Canvas.Resources>
+    <LinearGradientBrush x:Key="BgBrush" StartPoint="0,0" EndPoint="1,1">
+      <GradientStop Color="#5B6CF0" Offset="0"/>
+      <GradientStop Color="#18C7D8" Offset="1"/>
+    </LinearGradientBrush>
+
+    <LinearGradientBrush x:Key="LensBrush" StartPoint="0,0" EndPoint="1,1">
+      <GradientStop Color="#1E2A44" Offset="0"/>
+      <GradientStop Color="#0B1120" Offset="1"/>
+    </LinearGradientBrush>
+  </Canvas.Resources>
+
+  <!-- 铺满圆角背景 -->
+  <Rectangle Width="512" Height="512"
+             RadiusX="72" RadiusY="72"
+             Fill="{StaticResource BgBrush}"/>
+
+  <!-- 相机主体组 -->
+  <Canvas Width="512" Height="512">
+    <Canvas.Effect>
+      <DropShadowEffect ShadowDepth="12"
+                        BlurRadius="16"
+                        Opacity="0.22"
+                        Color="#0B1120"
+                        Direction="270"/>
+    </Canvas.Effect>
+
+    <!-- 相机顶部凸起 -->
+    <Rectangle Canvas.Left="186" Canvas.Top="110"
+               Width="140" Height="56"
+               RadiusX="28" RadiusY="28"
+               Fill="White"/>
+
+    <!-- 相机机身 -->
+    <Rectangle Canvas.Left="81" Canvas.Top="146"
+               Width="350" Height="264"
+               RadiusX="64" RadiusY="64"
+               Fill="White"/>
+
+    <!-- 镜头外环 -->
+    <Ellipse Canvas.Left="160" Canvas.Top="182"
+             Width="192" Height="192"
+             Fill="#DCE3EE"/>
+
+    <!-- 镜头深色环 -->
+    <Ellipse Canvas.Left="176" Canvas.Top="198"
+             Width="160" Height="160"
+             Fill="{StaticResource LensBrush}"/>
+
+    <!-- 镜头内部细节圈 -->
+    <Ellipse Canvas.Left="198" Canvas.Top="220"
+             Width="116" Height="116"
+             Stroke="#2A3B5C" StrokeThickness="5"
+             Fill="Transparent"/>
+
+    <!-- 镜头反光点 -->
+    <Ellipse Canvas.Left="217" Canvas.Top="233"
+             Width="30" Height="30"
+             Fill="White" Opacity="0.75"/>
+
+    <!-- 散热栅格 -->
+    <Rectangle Canvas.Left="105" Canvas.Top="340"
+               Width="95" Height="10"
+               RadiusX="5" RadiusY="5" Fill="#DCE3EE"/>
+    <Rectangle Canvas.Left="105" Canvas.Top="358"
+               Width="95" Height="10"
+               RadiusX="5" RadiusY="5" Fill="#DCE3EE"/>
+    <Rectangle Canvas.Left="105" Canvas.Top="376"
+               Width="95" Height="10"
+               RadiusX="5" RadiusY="5" Fill="#DCE3EE"/>
+
+    <!-- GigE 网口 -->
+    <Rectangle Canvas.Left="340" Canvas.Top="336"
+               Width="52" Height="40"
+               RadiusX="10" RadiusY="10"
+               Fill="#1E2A44"/>
+
+    <!-- 网口金针 -->
+    <Rectangle Canvas.Left="348" Canvas.Top="346"
+               Width="36" Height="5"
+               RadiusX="2.5" RadiusY="2.5" Fill="#FFC53D"/>
+    <Rectangle Canvas.Left="348" Canvas.Top="356"
+               Width="36" Height="5"
+               RadiusX="2.5" RadiusY="2.5" Fill="#FFC53D"/>
+    <Rectangle Canvas.Left="348" Canvas.Top="366"
+               Width="36" Height="5"
+               RadiusX="2.5" RadiusY="2.5" Fill="#FFC53D"/>
+
+    <!-- 指示灯 -->
+    <Ellipse Canvas.Left="379" Canvas.Top="179"
+             Width="22" Height="22"
+             Fill="#FFC53D"/>
+  </Canvas>
+</Canvas>

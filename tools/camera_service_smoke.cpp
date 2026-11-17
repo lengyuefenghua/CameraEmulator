@@ -37,7 +37,7 @@ std::vector<char> command(unsigned short opcode, unsigned short id, const std::v
 
 int main(int argc, char** argv) {
     const auto logDirectory = std::filesystem::temp_directory_path() / "camera-emulator-stop-probe";
-    camera::infra::Logging::initialize(logDirectory.string());
+    camera::infra::Logging::initialize(logDirectory.string(), spdlog::level::info);
     camera::core::CameraConfig config;
     const auto configuredIp = argc > 1 ? std::string(argv[1]) : "127.0.0.2";
     config.ip = camera::core::Ipv4Address::parse(configuredIp);
@@ -104,7 +104,7 @@ int main(int argc, char** argv) {
     camera::infra::Logging::shutdown();
     camera::infra::Logging::write(spdlog::level::info, "Smoke", "after-shutdown", "must be a no-op");
 
-    camera::infra::Logging::initialize(logDirectory.string());
+    camera::infra::Logging::initialize(logDirectory.string(), spdlog::level::info);
     camera::engine::EngineFacade facade;
     if (!facade.create_camera(config, error)) return 10;
     if (!facade.update_config(config, error)) return 11;

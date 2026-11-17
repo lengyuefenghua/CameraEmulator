@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.25)
 project(CameraEmulator VERSION 0.1.0 LANGUAGES CXX)
 
+if(WIN32)
+    enable_language(RC)
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -74,7 +78,7 @@ target_link_libraries(camera_engine PUBLIC camera_core camera_protocol)
 if(WIN32)
     add_executable(camera_service_smoke tools/camera_service_smoke.cpp)
     target_compile_definitions(camera_service_smoke PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-    target_link_libraries(camera_service_smoke PRIVATE camera_engine ws2_32)
+    target_link_libraries(camera_service_smoke PRIVATE camera_engine camera_udp_transport ws2_32 iphlpapi)
 endif()
 
 if(WIN32)
@@ -139,6 +143,7 @@ add_executable(camera_xml_dump src/app/xml_dump.cpp)
 target_link_libraries(camera_xml_dump PRIVATE camera_protocol)
 
 add_executable(camera_emulator WIN32
+    app.rc
     src/app/qt/main.cpp
     src/app/qt/main_window.cpp
     src/app/qt/main_window.hpp
@@ -150,6 +155,7 @@ add_executable(camera_emulator WIN32
     src/app/qt/log_panel.hpp
 )
 target_link_libraries(camera_emulator PRIVATE Qt6::Widgets camera_engine camera_protocol camera_logging)
+set_target_properties(camera_emulator PROPERTIES OUTPUT_NAME CameraEmulator)
 target_compile_definitions(camera_emulator PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 if(MSVC)
     target_link_options(camera_emulator PRIVATE "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'")
@@ -173,8 +179,7 @@ if(CAMERA_BUILD_TESTS)
     )
     FetchContent_MakeAvailable(Catch2)
     add_executable(camera_tests tests/unit/test_smoke.cpp tests/unit/test_gvcp_codec.cpp tests/unit/test_gvcp_dispatcher.cpp tests/unit/test_register_map_contract.cpp tests/unit/test_pattern_generator.cpp tests/unit/test_core.cpp tests/unit/test_camera_profile_catalog.cpp tests/unit/test_camera_library.cpp tests/unit/test_ipv4_udp_packet.cpp tests/unit/test_ipv4_tcp_packet.cpp tests/unit/test_tunnel_tcp.cpp tests/unit/test_session.cpp tests/unit/test_frame_pool.cpp tests/golden/test_gvcp_golden.cpp tests/golden/test_gvsp_golden.cpp tests/integration/test_stream_loopback.cpp tests/integration/test_gvcp_acquisition.cpp tests/integration/test_wintun_peer_loopback.cpp)
-    target_include_directories(camera_tests PRIVATE src)
-    target_compile_definitions(camera_tests PRIVATE CAMERA_TEST_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
+    target_include_directories(camera_tests PRIVATE src tests)
     target_link_libraries(camera_tests PRIVATE Catch2::Catch2WithMain camera_protocol camera_core camera_engine camera_wintun_peer camera_udp_transport)
     add_custom_command(TARGET camera_tests POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/wintun/bin/amd64/wintun.dll" "$<TARGET_FILE_DIR:camera_tests>/wintun.dll")
