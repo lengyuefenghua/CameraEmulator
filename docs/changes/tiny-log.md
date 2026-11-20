@@ -32,3 +32,8 @@
 ## 2026-11-17 去除 assets 与 Aravis 下载依赖
 改动：删除 `assets/test-image.bmp`、`tools/fetch-reference.ps1` 和本地 `.reference`；测试通过 `tests/support/test_bitmap.hpp` 运行时生成临时 BMP 并自动清理；仅保留 XML 校验需要的 `tests/fixtures/genicam/GenApiSchema_Version_1_1.xsd`，`xml-test` 离线使用，不再下载参考源码。
 验证：Debug `ctest` 46/46 通过（5 项 Wintun 集成测试按非提权条件 skip）；`tools/build.ps1 xml-test` 的 XSD 与 contract 校验通过。
+
+## 2026-11-20 源码包排除开发过程记录
+
+- 改动：源码包只保留源码、构建输入与 README。新建 `.gitattributes`，排除 `AGENTS.md`、`CONTEXT.md`、`.github/`、`docs/`；README 保留。
+- 验证：`git archive --worktree-attributes HEAD` 确认包内无 .github/、docs/、AGENTS.md 等开发记录；Path2Ico 源码包解压后 `dotnet build` 0 错误。

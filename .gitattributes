@@ -1,0 +1,5 @@
+# 源码包（git archive / GitHub 源码下载）只保留源码、构建输入与 README；排除文档、开发记录与 CI 配置。
+AGENTS.md export-ignore
+CONTEXT.md export-ignore
+.github/ export-ignore
+docs/ export-ignore
